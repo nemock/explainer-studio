@@ -845,10 +845,13 @@ Public / schedule-Public without an explicit go.
      Substack through the `substack` MCP server's config in `~/.claude.json`, so a
      Substack sign-in problem shows up there.
   2c. **Content database** (`channel/content.db`, operator request 2026-11-11): `publish
-     --fire` and `substack --fire` refresh it themselves. Once the operator has published
-     the Substack draft, run `bin/explainer2 content substack --write`: it matches the
-     publication's posts to videos (by the YouTube id they embed, then by exact title) and
-     records `substack_url` + `substack_published_at` in meta.json, then re-syncs.
+     --fire` and `substack --fire` refresh it themselves. The operator publishes Substack
+     drafts on his own schedule, often from another computer, so a launchd agent
+     (`com.brg.substack-index`, 21:30 nightly, zero LLM calls; 2026-11-28) runs
+     `bin/explainer2 content substack --write`: it matches the publication's posts to
+     videos and series episodes (by the YouTube id they embed, then by exact title) and
+     records `substack_url` + `substack_published_at` in meta.json, then re-syncs. Run it by
+     hand only when a publish must show up before tonight's run.
      `bin/explainer2 content status` lists every video with where it is posted. The
      database is an index rebuilt from the project dirs; meta.json stays the record, so a
      fact the index should know (a LinkedIn post: `linkedin_url`, `linkedin_posted`) goes

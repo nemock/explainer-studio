@@ -28,6 +28,12 @@ Where each indexed field comes from:
   posted      meta.json `posted`, else CATALOG.md's Posted column
 Full-text search (`content search`) covers title, topic, question, angle, premise,
 subject, keywords and the article body.
+
+Series episodes (2026-11-28): the masterclass / Operator's Guide series live outside
+`projects/`, one folder per series in the workspace (`<Series>/module-NN`, the same
+folders the recording watcher watches). They carry no channel number, so each row is keyed
+by `ref`: the number for a deep dive ("81"), the folder path for an episode
+("MedDevice_Cyber_Guide/module-05"). Their blueprint sits at the module root, not intel/.
 """
 import json
 import re
@@ -40,12 +46,18 @@ REPO = Path(__file__).resolve().parents[2]
 PROJECTS = REPO / "projects"
 CATALOG = REPO / "channel" / "CATALOG.md"
 DB = REPO / "channel" / "content.db"
+WORKSPACE = REPO.parent            # the series folders sit beside explainer2
+SERIES_GLOB = "*/module-*"
 
 SCHEMA = """
 DROP TABLE IF EXISTS videos;
 DROP TABLE IF EXISTS videos_fts;
 CREATE TABLE videos (
-    number                INTEGER PRIMARY KEY,
+    id                    INTEGER PRIMARY KEY,
+    ref                   TEXT NOT NULL UNIQUE,   -- "81", or "MedDevice_Cyber_Guide/module-05"
+    number                INTEGER UNIQUE,         -- deep dives only
+    series                TEXT,                   -- series folder name, episodes only
+    episode               INTEGER,
     slug                  TEXT NOT NULL,
     project_dir           TEXT NOT NULL,
     created               TEXT,
@@ -81,11 +93,27 @@ CREATE TABLE videos (
     synced_at             TEXT NOT NULL
 );
 CREATE VIRTUAL TABLE videos_fts USING fts5(
-    number UNINDEXED, title, topic, question, angle, premise, subject, keywords, article
+    id UNINDEXED, title, topic, question, angle, premise, subject, keywords, article
 );
 """
 
 _NUM = re.compile(r"^\d{4}-\d{2}-\d{2}_(\d+)_(.+)$")
+_MODULE = re.compile(r"^module-(\d+)$")
+
+
+def project_dirs(projects=PROJECTS, series_root=WORKSPACE):
+    """The numbered deep-dive dirs, then every series episode folder."""
+    dirs = [d for d in sorted(Path(projects).iterdir()) if d.is_dir() and _NUM.match(d.name)]
+    if series_root:
+        dirs += [d for d in sorted(Path(series_root).glob(SERIES_GLOB))
+                 if d.is_dir() and _MODULE.match(d.name) and (d / "project.json").exists()]
+    return dirs
+
+
+def ref_of(d):
+    """How the index names a project dir: its number, or `<Series>/module-NN`."""
+    m = _NUM.match(d.name)
+    return str(int(m.group(1))) if m else f"{d.parent.name}/{d.name}"
 
 
 def _load(p):
@@ -118,15 +146,22 @@ def _catalog_rows():
 
 
 def project_row(d, catalog):
-    """Everything the index knows about one project dir, or None if it isn't a numbered one."""
-    m = _NUM.match(d.name)
-    if not m:
-        return None
-    number, slug = int(m.group(1)), m.group(2)
+    """Everything the index knows about one project dir: a numbered deep dive or a series
+    episode folder. None for anything else."""
     proj = _load(d / "project.json")
+    m, s = _NUM.match(d.name), _MODULE.match(d.name)
+    if m:
+        number, slug, series, episode = int(m.group(1)), m.group(2), None, None
+        created, project_dir = d.name[:10], d.name
+    elif s and proj:
+        number, slug, series, episode = None, proj.get("slug") or d.name, d.parent.name, \
+            int(s.group(1))
+        created, project_dir = None, ref_of(d)
+    else:
+        return None
     meta = _load(d / "package" / "meta.json")
-    bp = _load(d / "intel" / "blueprint.json")
-    cat = catalog.get(number, {})
+    bp = _load(d / "intel" / "blueprint.json") or _load(d / "blueprint.json")
+    cat = catalog.get(number, {}) if number else {}
 
     fm, article_body = {}, ""
     art = d / "package" / "article.md"
@@ -154,8 +189,9 @@ def project_row(d, catalog):
     video_dir = d / "video"
     produced = video_dir.is_dir() and any(video_dir.glob("*.mp4"))
     return {
-        "number": number, "slug": slug, "project_dir": d.name,
-        "created": d.name[:10], "content_type": proj.get("content_type"),
+        "ref": ref_of(d), "number": number, "series": series, "episode": episode,
+        "slug": slug, "project_dir": project_dir,
+        "created": created, "content_type": proj.get("content_type"),
         "theme": proj.get("theme"), "youtube_channel": proj.get("youtube_channel") or "nemock",
         "title": meta.get("title") or bp.get("approved_title") or proj.get("title"),
         "working_title": proj.get("title"),
@@ -187,11 +223,11 @@ def connect(db=DB):
     return con
 
 
-def sync(db=DB, projects=PROJECTS):
+def sync(db=DB, projects=PROJECTS, series_root=WORKSPACE):
     """Rebuild the whole index from the project dirs. Returns a short summary."""
     catalog = _catalog_rows()
-    rows = [r for r in (project_row(d, catalog) for d in sorted(Path(projects).iterdir())
-                        if d.is_dir()) if r]
+    rows = [r for r in (project_row(d, catalog) for d in project_dirs(projects, series_root))
+            if r]
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     con = connect(db)
     with con:
@@ -200,14 +236,15 @@ def sync(db=DB, projects=PROJECTS):
             article = r.pop("_article")
             r["synced_at"] = now
             cols = ", ".join(r)
-            con.execute(f"INSERT INTO videos ({cols}) VALUES ({', '.join('?' * len(r))})",
-                        list(r.values()))
-            con.execute("INSERT INTO videos_fts (number, title, topic, question, angle, premise,"
+            cur = con.execute(f"INSERT INTO videos ({cols}) VALUES ({', '.join('?' * len(r))})",
+                              list(r.values()))
+            con.execute("INSERT INTO videos_fts (id, title, topic, question, angle, premise,"
                         " subject, keywords, article) VALUES (?,?,?,?,?,?,?,?,?)",
-                        (r["number"], r["title"], r["topic"], r["question"], r["angle"],
+                        (cur.lastrowid, r["title"], r["topic"], r["question"], r["angle"],
                          r["premise"], r["subject"], " ".join(json.loads(r["keywords"])),
                          article))
-    summary = con.execute("""SELECT count(*) videos, sum(produced) produced,
+    summary = con.execute("""SELECT count(*) videos, sum(series IS NOT NULL) series_episodes,
+        sum(produced) produced,
         sum(youtube_url IS NOT NULL) on_youtube, sum(has_article) articles,
         sum(substack_status='published') substack_published,
         sum(substack_status='draft') substack_drafts,
@@ -229,25 +266,26 @@ def search(query, limit=10, db=DB):
     """Full-text search, best match first. `query` is FTS5 syntax: words, "phrases", OR, NOT."""
     con = connect(db)
     try:
-        rows = con.execute("""SELECT v.number, v.title, v.premise, v.youtube_url,
+        rows = con.execute("""SELECT v.ref, v.number, v.title, v.premise, v.youtube_url,
                 v.substack_status, snippet(videos_fts, -1, '[', ']', '…', 12) AS hit
-            FROM videos_fts JOIN videos v ON v.number = videos_fts.number
+            FROM videos_fts JOIN videos v ON v.id = videos_fts.id
             WHERE videos_fts MATCH ? ORDER BY bm25(videos_fts, 0, 10, 6, 4, 4, 5, 4, 8, 1)
             LIMIT ?""", (query, limit)).fetchall()
     except sqlite3.OperationalError:
         # Plain words with punctuation FTS5 can't parse: search them as one phrase.
-        rows = con.execute("""SELECT v.number, v.title, v.premise, v.youtube_url,
+        rows = con.execute("""SELECT v.ref, v.number, v.title, v.premise, v.youtube_url,
                 v.substack_status, snippet(videos_fts, -1, '[', ']', '…', 12) AS hit
-            FROM videos_fts JOIN videos v ON v.number = videos_fts.number
+            FROM videos_fts JOIN videos v ON v.id = videos_fts.id
             WHERE videos_fts MATCH ? ORDER BY rank LIMIT ?""",
                            ('"' + query.replace('"', "") + '"', limit)).fetchall()
     con.close()
     return [dict(r) for r in rows]
 
 
-def show(number, db=DB):
+def show(ref, db=DB):
+    """`ref` is a video number or a series episode's `<Series>/module-NN`."""
     con = connect(db)
-    r = con.execute("SELECT * FROM videos WHERE number = ?", (number,)).fetchone()
+    r = con.execute("SELECT * FROM videos WHERE ref = ?", (str(ref).strip("/#"),)).fetchone()
     con.close()
     if not r:
         return None
@@ -261,9 +299,9 @@ def show(number, db=DB):
 def status(db=DB):
     """One line per video: where it is posted."""
     con = connect(db)
-    rows = con.execute("""SELECT number, title, produced, youtube_url IS NOT NULL AS youtube,
+    rows = con.execute("""SELECT ref, number, title, produced, youtube_url IS NOT NULL AS youtube,
             substack_status, linkedin_url IS NOT NULL AS linkedin
-        FROM videos ORDER BY number""").fetchall()
+        FROM videos ORDER BY number IS NULL, number, series, episode""").fetchall()
     con.close()
     return [dict(r) for r in rows]
 
@@ -295,17 +333,16 @@ def _post_video_ids(sub, post):
     return ids
 
 
-def match_substack(write=False, projects=PROJECTS):
+def match_substack(write=False, projects=PROJECTS, series_root=WORKSPACE):
     """Match the publication's posts to video projects and (with write=True) record the
     Substack facts in each project's meta.json. Published posts match by the YouTube id they
     embed (or their cover image), then by exact title against the article or YouTube title.
     Drafts are matched by `substack_draft_id` already in meta.json, then the same way."""
     from .substack import SubstackMcp, split_front_matter, strip_leading_h1
     vids, titles = {}, {}
-    for d in sorted(Path(projects).iterdir()):
-        m = _NUM.match(d.name)
+    for d in project_dirs(projects, series_root):
         meta_p = d / "package" / "meta.json"
-        if not m or not meta_p.exists():
+        if not meta_p.exists():
             continue
         meta = _load(meta_p)
         yid = _youtube_id(meta.get("youtube_url"))
@@ -349,7 +386,7 @@ def match_substack(write=False, projects=PROJECTS):
                 unmatched.append({"id": p["id"], "status": p["_status"], "title": title,
                                   "video_ids": sorted(ids)})
                 continue
-            matched.append({"project": d.name, "status": p["_status"], "post_id": p["id"],
+            matched.append({"project": ref_of(d), "status": p["_status"], "post_id": p["id"],
                             "title": title, "how": how,
                             "url": f"{pub_url}/p/{p['slug']}" if p["_status"] == "published"
                             else f"{pub_url}/publish/post/{p['id']}",
@@ -379,7 +416,7 @@ def match_substack(write=False, projects=PROJECTS):
         for m in ms:
             m["changes"] = diff
         if diff:
-            changes.append(d.name)
+            changes.append(ref_of(d))
             if write:
                 meta.update(diff)
                 meta_p.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")

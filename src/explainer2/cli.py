@@ -790,18 +790,21 @@ def cmd_content(args):
             print("content search needs a query, e.g. content search tokenization")
             return 1
         for r in contentdb.search(" ".join(args.query), limit=args.limit):
-            print(f"#{r['number']:<3} {r['title']}\n     {r['youtube_url'] or '(not on YouTube)'}"
+            label = f"#{r['number']:<3}" if r["number"] else r["ref"]
+            print(f"{label} {r['title']}\n     {r['youtube_url'] or '(not on YouTube)'}"
                   f"  substack: {r['substack_status']}\n     {r['hit']}")
         return 0
     if args.action == "show":
-        if not args.query or not args.query[0].isdigit():
-            print("content show needs a video number, e.g. content show 81")
+        if not args.query:
+            print("content show needs a video number or a series episode, e.g. content show 81"
+                  " or content show MedDevice_Cyber_Guide/module-05")
             return 1
-        out = contentdb.show(int(args.query[0]))
+        out = contentdb.show(args.query[0])
         print(json.dumps(out, indent=2, ensure_ascii=False) if out else "no such video")
         return 0 if out else 1
     for r in contentdb.status():
-        print(f"#{r['number']:<3} {'video' if r['produced'] else '     '} "
+        label = f"#{r['number']:<3}" if r["number"] else r["ref"]
+        print(f"{label} {'video' if r['produced'] else '     '} "
               f"{'YT' if r['youtube'] else '  '} substack:{r['substack_status']:<9} "
               f"{'LI' if r['linkedin'] else '  '} {(r['title'] or '')[:70]}")
     return 0
@@ -1131,7 +1134,7 @@ def main(argv=None):
 
     ct = sub.add_parser("content", help="the content database (channel/content.db), an index of "
                         "every video project rebuilt from the project dirs: `sync`, `search "
-                        "<words>`, `show <n>`, `status`, `substack [--write]` (match Substack "
+                        "<words>`, `show <n or Series/module-NN>`, `status`, `substack [--write]` (match Substack "
                         "posts to videos and record them in meta.json)")
     ct.add_argument("action", choices=["sync", "search", "show", "status", "substack"])
     ct.add_argument("query", nargs="*", help="search words, or the video number for show")
