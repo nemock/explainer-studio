@@ -1,9 +1,11 @@
 # Thumbnail Playbook — the on-brand YouTube thumbnail (1280×720)
 
 Follow as a procedure. Thumbnails are built at the **Package** step (SKILL §8).
-A thumbnail is an HTML card rendered headlessly to PNG — **author the HTML/CSS,
-never hand-paint a PNG** — so the look is deterministic and reproducible. This
-file freezes the quality bar so any model reproduces it without guessing.
+The headline overlay is an **editable Magnific design** (§2e, since 2026-11-28) the
+operator can adjust in the browser; the HTML card rendered headlessly to PNG (§2, §6) is
+the fallback. Either way, **build the text as layers, never hand-paint a PNG**, so the
+look is reproducible. This file freezes the quality bar so any model reproduces it
+without guessing.
 
 The output goes in `<project>/package/thumbnails/`: `thumb_a.{html,png}` and
 `thumb_b.{html,png}` (a = the live thumbnail, b = a promo asset for social and the
@@ -246,6 +248,94 @@ the §2c operator-generated route still works. Full flow + guardrails:
   replaces the operator-supplied `base.png`; everything downstream is unchanged. Both
   thumbnails still get built (§6): a = live, b = promo reuse.
 
+## 2e. THE OVERLAY IS AN EDITABLE MAGNIFIC DESIGN (2026-11-28)
+
+**The default for the headline overlay since 2026-11-28** (operator request, from the
+2026-11-27 tool review: the template "could live as a Magnific design you adjust by hand in
+the browser, instead of HTML templates only a session can edit"). The base is still
+generated as §2d says; what changes is where the bands and sub-line live. The HTML card
+(§2c step 3, §6) stays as the fallback when the Magnific MCP is unreachable, and for a
+treatment the Designer can't draw.
+
+**One design per video, two pages:** name it `Thumbnail #<NN> <slug>`; page 1 `thumb_a`
+(live), page 2 `thumb_b` (promo), both 1280×720, background `#090d1c`. Give the operator its
+`webUrl` with the thumbnails: he can retype the headline, nudge a band, or swap the base in
+the browser, and the next export replaces the PNG.
+
+**Procedure**
+1. Upload each base: `creations_request_upload {mimeType:"image/png"}` →
+   `python3 tools/imagegen.py put <base.png> "<proxyUploadUrl>"` →
+   `creations_finalize_upload {path, fileName:"<NN>_<slug>_thumb-base_a.png"}`. A base
+   generated in Magnific already has a creation id: use it, no upload.
+2. `designs_create {name, pages:[{width:1280, height:720, background:"#090d1c", name:"thumb_a"}]}`.
+3. `designs_add_blocks` with the recipe below, `preview:true`, and look at it.
+4. Page 2: `designs_add_blocks [{type:"duplicate", target:<page 1 id>, name:"thumb_b"}]`, then
+   `designs_patch_blocks` on the copies the result maps: the image's `creationIdentifier`,
+   both band `text`s, and the sub-line's `text` **with its `spans` again** (a new text
+   drops the old accent).
+5. `designs_check` (fix what it reports), then `designs_export {format:"png", scale:2}`
+   (2560×1440, the same as html2png's 2× cards; scale 1 is soft on YouTube).
+6. Per page: `python3 tools/thumb_design.py fetch "<page url>" <project> --variant a
+   --design <designIdentifier> --web-url "<webUrl>" --page 1` (and `b`, page 2). It refuses
+   anything but a 2560×1440 PNG, keeps the replaced file as `thumb_<v>.prev.png`, and
+   records the design in `package/thumbnails/design.json`; `thumb_design.py show
+   <project>` prints the link later.
+7. §7's checks on the fetched PNGs, as usual (preview JPEGs only).
+
+**When the operator edits it:** `designs_export` again and step 6 again; if the video is
+already up, `publish --set-thumbnail` sends the new A. Or he exports from the Designer
+himself and drops the PNG into `package/thumbnails/` as `thumb_a.png`.
+
+**The recipe (page 1; copy it, change the copy, the base and the green words):**
+
+```json
+[
+ {"type":"image","name":"Base image (swap per video)","creationIdentifier":"<BASE>",
+  "x":0,"y":0,"width":1280,"height":720,"fit":"cover","focus":{"x":1,"y":0.5}},
+ {"type":"shape","name":"Scrim (legibility behind the headline)","shape":"rect",
+  "x":0,"y":0,"width":1280,"height":720,
+  "gradient":{"type":"linear","angle":0,"stops":[{"color":"#040814E0","position":0},
+   {"color":"#04081499","position":0.32},{"color":"#04081400","position":0.62}]}},
+ {"type":"text","ref":"band1","name":"Band 1 (red keyword)","text":"<BAND 1>",
+  "x":70,"y":78,"width":600,"frameMode":"autoWidth",
+  "fontFamily":"Inter","fontWeight":900,"fontSize":84,"letterSpacing":-0.02,"lineHeight":1.04,
+  "color":"#ffffff","textBackground":{"color":"#ff4d4d","paddingX":22,"paddingY":6,"cornerRadius":14},
+  "effects":[{"type":"shadow","color":"#ff4d4d66","offsetX":0,"offsetY":16,"blur":60}]},
+ {"type":"text","ref":"band2","name":"Band 2 (red keyword)","text":"<BAND 2>",
+  "width":600,"frameMode":"autoWidth",
+  "fontFamily":"Inter","fontWeight":900,"fontSize":84,"letterSpacing":-0.02,"lineHeight":1.04,
+  "color":"#ffffff","textBackground":{"color":"#ff4d4d","paddingX":22,"paddingY":6,"cornerRadius":14},
+  "effects":[{"type":"shadow","color":"#ff4d4d66","offsetX":0,"offsetY":16,"blur":60}],
+  "layout":{"below":"band1","gap":26,"align":"start"}},
+ {"type":"text","name":"Sub-line (payoff words green)","text":"<SUB LINE 1>\n<SUB LINE 2>",
+  "x":48,"y":337,"width":600,
+  "fontFamily":"Inter","fontWeight":900,"fontSize":62,"lineHeight":1.15,"color":"#f5f7ff",
+  "spans":[{"text":"<GREEN WORDS>","color":"#3ddc84"}],
+  "effects":[{"type":"shadow","color":"#000000F2","offsetX":0,"offsetY":3,"blur":18}]}
+]
+```
+
+This reproduces the #85 HTML card (red boxes at 48 px / 96 px, sub at 48 px), verified
+side by side at full size and at 120 px on 2026-11-28. **Brand constants** (§2) map to it
+one to one: band `#ff4d4d`, accent `#3ddc84`, sub `#f5f7ff`, weight 900. A §5b brand
+override patches the same fields. Inter Black stands in for the HTML's system font.
+Headline size follows §6's composed-scene note (smaller over a busy scene; #85 ran 84/62).
+
+**Gotchas found building it:**
+- **A text block needs `width` even when it hugs its content.** Use
+  `frameMode:"autoWidth"` for the bands.
+- **Don't chain the sub-line with `layout below`.** It forces the sub-line onto the band
+  *text's* left edge (70 px), not the red box's (48 px), and ignores `x`. The bands are one
+  line each and never change height, so absolute `y:337` is safe.
+- **Band 1 sits at `x:70, y:78`, not 48/96.** The text box is placed by its letters; the
+  red background extends 22 px left and about 18 px up from them.
+- **The red glow is fainter than the HTML's `box-shadow`.** That is acceptable: it was
+  never legible at 120 px.
+
+A non-standard treatment fits here too: era type from the font catalog
+(`designs_fonts`), a stamp as a rotated text with a border, logos as image blocks. Use the
+HTML card only when the design genuinely can't draw it, and say why.
+
 ## 3. Copy rules
 
 - Headline = the blueprint's **§7 thumbnail direction** distilled to a **2–4 word
@@ -396,6 +486,8 @@ prints (SKILL hard rule 9 — full-res Reads bloat the session transcript). An
 - [ ] Subject separates from the bg — if not, applied §5 (and noted it in PLAYBOOK).
 - [ ] Dave's face is well lit: `tools/face_light.py` on the base exits 0 (face luma ≥ 100; §2d lighting rule).
 - [ ] Two thumbnails rendered: a (live) and b (promo reuse).
+- [ ] Built as a Magnific design (§2e): `thumb_design.py show <project>` prints its link,
+      and the operator has the `webUrl`. If you used the HTML card instead, say why.
 - [ ] One vertical thumbnail per cut Short, `shorts_thumbnail.py` exit 0, `sheet.jpg`
       looked at (§10).
 - [ ] For a multi-video series: same cutout treatment + layout across the set;

@@ -649,8 +649,10 @@ invoke the skill, then write every reader-facing artifact in that pass.**
 
 Write titles/description/chapters per blueprint §8 into `meta.json` (the
 manifest merges it). **Thumbnails: read `references/thumbnail-playbook.md`, then
-build the two 1280×720 cards (a = live, b = promo reuse) (cutout → brand template → `tools/html2png.py`) into
-`package/thumbnails/`.** **Then one vertical 1080×1920 thumbnail per cut Short (thumbnail-playbook
+build the two 1280×720 cards (a = live, b = promo reuse) into `package/thumbnails/`: Magnific base (§2d) →
+the headline overlay as ONE editable Magnific design with a page per card (§2e, since 2026-11-28) →
+`tools/thumb_design.py fetch` per page. Give the operator the design's link. The HTML card →
+`tools/html2png.py` is the fallback.** **Then one vertical 1080×1920 thumbnail per cut Short (thumbnail-playbook
 §10, adopted 2026-10-02):** regenerate thumb A's scene tall in Magnific as
 `package/thumbnails/shorts/base_9x16.png`, write each cut's `thumbnail_text` +
 `thumbnail_sub` in `shorts/plan.json` inside the same humaner pass, and render with
