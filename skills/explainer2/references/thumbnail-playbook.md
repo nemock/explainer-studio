@@ -27,7 +27,22 @@ headline, one idea.
 
 ## 1. The cutout (selfie → transparent PNG)
 
-The operator appears as a transparent-PNG cutout. Two valid sources:
+The operator appears as a transparent-PNG cutout.
+
+**The standing cutout set (operator, 2026-12-01): the dark mock-neck t-shirt.** Eleven poses
+already keyed at full resolution in
+`library/headshots/dave_dark_mock_neck_tshirt/cutouts/dave_mockneck_<pose>.png` (front,
+skeptical, hands-up smile and surprised, turned glance, both profiles, lean smirk, selfie
+smile). Use these before cutting anything new. The originals sit beside them as `IMG_*.jpeg`.
+
+**Best knockout = Magnific `images_remove_background` (3 credits/image).** Bake-off on these
+photos, 2026-12-01: it keeps individual gray hair strands with no halo on navy, red or white;
+the local route (U2-Net + closed-form matting) stair-stepped the hair edge and left a gray
+fringe. Its alpha is genuinely soft, so **do NOT run `clean_matte.py` on a Magnific cutout**:
+its threshold step binarizes the alpha and erases the hair detail. Trim to the alpha bbox only.
+Verify every cutout on navy, `#ff4d4d` and white at 1:1 on the hairline and fingers.
+
+Other valid sources:
 
 - **Operator supplies a transparent PNG** (preferred when they've already keyed
   it). Verify it's RGBA with real alpha. Phone tools (Photoshop Express) leave a
@@ -171,9 +186,30 @@ Two ways to fix the likeness, and **the wardrobe decides which**:
   into a polo shirt**, which is the wrong look (see below). Use it only when the outfit is
   irrelevant to the shot.
 
-**Wardrobe rule (operator, 2026-08-04): sweatshirt or hoodie, never a polo.** A casual polo
-"makes me look a little bit old, a little stuffy." Reference selfies:
-`dave_cream_shirt_1_clean.png`, `dave_cream_shirt_2_clean.png`, or the `dave_*_hoodie_*` set.
+**Wardrobe rule (operator, 2026-12-01): the dark charcoal mock-neck t-shirt is the standard.**
+New haircut, shot from many angles so the likeness holds. It replaces the 2026-08-04
+sweatshirt/hoodie default; still never a polo ("a little bit old, a little stuffy"). Color
+experiments are allowed, but the near-black charcoal is the default. Restyle only when the topic
+earns it (the Barnum tux, #35).
+
+**Likeness = six references at once, not one.** Pass the original mock-neck photos (with their
+wall, not the cutouts) as `image` references, chosen for angle spread: `IMG_0202` front close,
+`IMG_0136` front, `IMG_0172` three-quarter, `IMG_0180` profile, `IMG_0213` smirk, `IMG_0118`
+smile. Model `imagen-nano-banana-2-flash`, 75 credits per image. Prompt opener that held:
+*"The man in the reference photos. Keep his exact face, short swept-back gray hair,
+salt-and-pepper beard, ears and skin tone; he wears the same dark charcoal mock-neck t-shirt."*
+Then the pose and expression, then the lighting line below.
+
+**Poses and expressions are free to change; the face is not.** Character study, 2026-12-01
+(`library/headshots/dave_dark_mock_neck_tshirt/character_study/`): arms crossed, pointing,
+facepalm, magnifier, shrug, chin-in-hand, big laugh, hands on cheeks, plus two scenes with a
+foil. Every one scored as Dave on SFace at 0.56 to 0.82 (threshold 0.363), including against
+his OLDER photos that were not references, so the model recognizes him rather than the copied
+input. A hand over the face drags the score toward 0.56; that is occlusion, not drift. **Check
+the wardrobe too:** the hands-on-cheeks study came back in long sleeves. Score every new base:
+`/Users/davesaunders/myenv/bin/python3.12 tools/likeness_check.py <base.png>` (SFace vs the
+mock-neck set AND vs the older set, both ≥ 0.363; exit 1 otherwise), then look at a face
+close-up next to a real photo before it goes on a thumbnail.
 
 **Lighting rule (operator, 2026-11-13): Dave's face is always well lit.** "These thumbnails are starting to get a
 little bit too dark. I look like I'm standing in the shadows." The cause was the prompt: "moody low light, the left
@@ -238,10 +274,9 @@ the §2c operator-generated route still works. Full flow + guardrails:
   mode:"gpt-2", aspectRatio:"16:9", count:1, references:[{type:"image", identifier:<id>}]}`
   → `creations_wait` → `python3 tools/imagegen.py fetch "<url>" <base.png> --project <dir>
   --model gpt-2 --prompt "…"`. A single reference holds the likeness well.
-- **Wardrobe rule (operator directive 2026-07-14):** default to the **hoodie /
-  no-hoodie sweatshirt motif** — Dave's recognizable brand; it makes him stand out from
-  the scene. Restyle thematically only when the topic clearly earns it (the P.T. Barnum
-  tux, #35). Keep Dave recognizable regardless.
+- **Wardrobe rule:** superseded 2026-12-01 by the dark mock-neck t-shirt (see the wardrobe
+  rule above). The 2026-07-14 hoodie/sweatshirt motif is retired as the default. Restyle
+  thematically only when the topic clearly earns it (the P.T. Barnum tux, #35).
 - **Cost hygiene:** `simulate_cost {tool:"images_generate", arguments:{…}}` (free) before
   generating. (The operator's plan has large credit headroom, but keep the habit.)
 - Then compose the brand headline on top exactly as §2c step 3 — the generated base
