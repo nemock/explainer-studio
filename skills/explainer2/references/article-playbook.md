@@ -173,8 +173,12 @@ record is a fresh capture:
 It checks the URL resolves, then saves a full-length screenshot of the live page
 (a PDF source is saved as the PDF) to `sources/snapshots/` and records it in
 `sources/snapshots.json`. Exit 4 means the link is dead: find the live or archived
-version, don't cite a dead URL. Exit 3 means a login wall or bot check: open it in
-Claude in Chrome, capture it full size, and record that file with `--import <file>`.
+version, don't cite a dead URL. Exit 3 means a login wall or bot check (SEC's
+"Undeclared Automated Tool" page is one): **nothing is saved or recorded**, no file and
+no `snapshots.json` row. Open the page in Claude in Chrome, capture it full size, and
+record that file with `--import <file>`. `validate` also refuses a ledger row that is a
+block page (`walled`/`needs_browser`, or a wall-page title on a headless capture), so an
+old bad row fails loudly until re-imported.
 `validate` fails an essay that links a source with no snapshot (projects from
 2026-11-12 on; the operator's own sites and the video are exempt). **The snapshots
 and `snapshots.json` are committed with the project** in explainer-content (operator
