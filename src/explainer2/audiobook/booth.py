@@ -33,6 +33,7 @@ def summary(book):
                     "passages": len(s["passages"]), "state": st.get("state", "not_started"),
                     "dur": book.duration(s["id"]) if (book.root / "chapters" / s["id"]).exists() else 0,
                     "stale": stale,
+                    "at_last": bool(s["passages"]) and st.get("passage") == s["passages"][-1]["id"],
                     "quality": ((st.get("qc") or {}).get("section") or {}).get("level")})
     return out
 

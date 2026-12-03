@@ -51,6 +51,7 @@
   td.id { font:600 14px ui-monospace, Menlo, monospace; color:var(--dim); }
   .st { font-size:12px; font-weight:600; padding:4px 9px; border-radius:6px; background:#262b34; color:var(--dim); text-transform:capitalize; }
   .st.recording { background:#4a2427; color:#f4a3a7; } .st.recorded { background:#1f3b2d; color:#8fe0b4; }
+  .st.ready { background:#3a3417; color:#f2d27a; }
   .st.approved, .st.mastered { background:var(--ok); color:#06140c; }
   .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#3a404b; margin-right:6px; vertical-align:middle; }
   .dot.good { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--rec); }
@@ -129,7 +130,7 @@
         <button id="playBtn">▶ Last 8 s · P</button>
         <button id="undoBtn">↶ Undo · U</button>
         <span style="flex:1"></span>
-        <button id="doneBtn">✓ Section recorded</button>
+        <button id="doneBtn">✓ Mark section done</button>
       </div>
       <div id="help"></div>
     </div>
@@ -293,6 +294,10 @@ function showReport(q) {
   const r = $('report');
   if (!q || !q.take) { r.innerHTML = '<div class="head">Last take</div><div class="verdict muted">No take yet</div>'; return; }
   const t = q.take, s = q.section;
+  // last passage read cleanly: offer to close the section
+  const ready = t.level === 'good' && sec && curP === sec.passages.length - 1;
+  $('doneBtn').className = ready ? 'primary' : '';
+  if (ready) say('That was the last passage and the take is solid. Press "Mark section done" if you are happy with it.');
   const row = (k, v, c = '') => `<span>${k}</span><b class="${c}">${v}</b>`;
   r.innerHTML = `<div class="head">Last take · ${fmt(t.dur)}</div>
     <div class="verdict ${t.level}">${t.verdict}</div>
@@ -471,8 +476,17 @@ async function home() {
   $('clock').firstChild.nodeValue = fmt(total);
   $('secs').innerHTML = b.sections.map(s => `<tr class="sec" data-id="${s.id}"><td class="id">${s.id}</td><td>${esc(s.title)}${s.stale ? ' <span class="st recording">script changed since recording</span>' : ''}</td>
     <td>${s.words.toLocaleString()}</td><td>${fmt(s.est_seconds)}</td><td>${s.dur ? fmt(s.dur) : ''}</td>
-    <td>${s.quality ? `<span class="dot ${s.quality}"></span>` : ''}</td><td><span class="st ${s.state}">${s.state.replace('_',' ')}</span></td></tr>`).join('');
+    <td>${s.quality ? `<span class="dot ${s.quality}"></span>` : ''}</td><td>${stateLabel(s)}</td></tr>`).join('');
   document.querySelectorAll('tr.sec').forEach(tr => tr.onclick = () => open(tr.dataset.id));
+}
+// plain-language status; the stored states stay as they are
+function stateLabel(s) {
+  if (s.state === 'recording') {
+    if (s.at_last && s.quality === 'good') return '<span class="st ready">Takes ready · mark done</span>';
+    return '<span class="st recording">In progress</span>';
+  }
+  const t = { not_started:'Not started', recorded:'Done ✓', reviewed:'Reviewed ✓', approved:'Approved ✓', mastered:'Mastered ✓' }[s.state] || s.state;
+  return `<span class="st ${s.state}">${t}</span>`;
 }
 async function open(id) {
   const s = await api(`/api/section?id=${id}`);
