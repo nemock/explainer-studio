@@ -158,11 +158,29 @@ async function api(path, opts) {
 }
 
 /* ================= mic: raw, no browser processing ================= */
-async function mic(deviceId) {
-  if (stream) stream.getTracks().forEach(t => t.stop());
+// the chosen mic is remembered across reloads: by device id, and by name when the id changes
+const MIC_KEY = 'audiobook-booth-mic';
+async function openMic(deviceId) {
   const audio = { echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1, sampleRate:SR };
   if (deviceId) audio.deviceId = { exact: deviceId };
-  stream = await navigator.mediaDevices.getUserMedia({ audio });
+  return navigator.mediaDevices.getUserMedia({ audio });
+}
+async function mic(deviceId) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(MIC_KEY) || 'null'); } catch (e) {}
+  if (!deviceId && saved) {
+    try { stream = await openMic(saved.id); }
+    catch (e) {
+      // id no longer valid: look the mic up by its name; if it is unplugged, fall back to the default
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+      const hit = devs.find(d => d.label && d.label === saved.label);
+      stream = hit ? await openMic(hit.deviceId) : await openMic();
+      if (!hit) say(`Your saved mic (${saved.label}) isn't connected, so the booth is using the default mic.`);
+    }
+  } else {
+    stream = await openMic(deviceId);
+  }
   if (!ctx) { ctx = new AudioContext({ sampleRate: SR }); await ctx.audioWorklet.addModule('/worklet.js'); }
   if (ctx.sampleRate !== SR) say(`Warning: audio runs at ${ctx.sampleRate} Hz, not ${SR}. Recording is blocked.`);
   const src = ctx.createMediaStreamSource(stream);
@@ -184,6 +202,10 @@ async function mic(deviceId) {
   const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
   $('mic').innerHTML = devs.map(d => `<option value="${d.deviceId}">${esc(d.label || 'mic')}</option>`).join('');
   $('mic').value = s.deviceId || '';
+  if (deviceId) {   // the user picked this one: remember it
+    const d = devs.find(x => x.deviceId === s.deviceId);
+    localStorage.setItem(MIC_KEY, JSON.stringify({ id: s.deviceId, label: d ? d.label : '' }));
+  }
 }
 $('mic').onchange = () => mic($('mic').value);
 
