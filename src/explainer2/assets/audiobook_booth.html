@@ -61,6 +61,9 @@
   #section { max-width:980px; }
   #page { font-family: "Iowan Old Style", Georgia, serif; font-size:30px; line-height:1.62; padding-bottom:52vh; }
   .passage { position:relative; padding:14px 20px 14px 110px; margin:6px 0; border-radius:12px; opacity:.42; cursor:pointer; transition:opacity .2s, background .2s; }
+  .passage > p, .passage > ul, .passage > blockquote { scroll-margin-top: 22vh; }
+  .passage .blk { box-shadow: -14px 0 0 -10px var(--acc); }
+  .passage { scroll-margin-top: 22vh; }
   .passage.cur { opacity:1; background:#161a21; box-shadow: inset 4px 0 0 var(--acc); }
   .pid { position:absolute; left:16px; top:22px; font:600 13px/1 ui-monospace, Menlo, monospace; color:var(--dim); }
   .passage p { margin:0 0 .65em; } .passage ul { margin:0 0 .65em; padding-left:1.1em; }
@@ -334,7 +337,7 @@ async function flub() {
   if (mode !== 'idle') return;
   const r = await api(`/api/pauses?id=${sec.id}&t=${tlDur}`);
   cands = r.candidates; ci = 0;
-  if (!cands.length) { say('No pause found in the last 40 s. Use Undo, or read on.'); return; }
+  if (!cands.length) { say('No pause found in the last 90 s. Use Undo, or read on.'); return; }
   setMode('cut'); drawWave(); cutHint();
 }
 function cutHint() {
@@ -368,12 +371,31 @@ function render(text) {
     return `<p>${esc(block).replace(/\n/g, '<br>')}</p>`;
   }).join('');
 }
+// ↓/↑ step paragraph by paragraph, so a passage taller than the screen never needs the
+// mouse; crossing the end of a passage moves to the next one. Passage IDs are unchanged.
+let curB = 0;
+const blocks = el => [...el.children].filter(c => !c.classList.contains('pid') && !c.classList.contains('note'));
+function showBlock(scroll = true) {
+  document.querySelectorAll('.blk').forEach(b => b.classList.remove('blk'));
+  const ps = document.querySelectorAll('.passage'), bs = blocks(ps[curP]);
+  if (!bs.length) return;
+  curB = Math.max(0, Math.min(bs.length - 1, curB));
+  bs[curB].classList.add('blk');
+  if (scroll) (curB === 0 ? ps[curP] : bs[curB]).scrollIntoView({ behavior:'smooth', block:'start' });
+}
+function step(dir) {
+  const ps = document.querySelectorAll('.passage'), n = blocks(ps[curP]).length;
+  if (dir > 0 && curB < n - 1) { curB++; showBlock(); return; }
+  if (dir < 0 && curB > 0) { curB--; showBlock(); return; }
+  if (dir > 0 && curP < ps.length - 1) { setPassage(curP + 1); }
+  else if (dir < 0 && curP > 0) { setPassage(curP - 1); }
+}
 function setPassage(i, scroll = true) {
   const ps = document.querySelectorAll('.passage');
   if (!ps.length) return;
   curP = Math.max(0, Math.min(ps.length - 1, i));
   ps.forEach((el, k) => el.classList.toggle('cur', k === curP));
-  if (scroll) ps[curP].scrollIntoView({ behavior:'smooth', block:'center' });
+  curB = 0; showBlock(scroll);
   api(`/api/passage?id=${sec.id}`, { method:'POST', body: JSON.stringify({ passage: sec.passages[curP].id }) }).catch(() => {});
 }
 
@@ -431,7 +453,7 @@ function setMode(m) {
   $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
   $('help').innerHTML = m === 'cut'
     ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>P</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>Space</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
-    : '<kbd>Space</kbd> record / stop &nbsp;·&nbsp; <kbd>F</kbd> flub: back to the last pause, pre-roll, read on &nbsp;·&nbsp; <kbd>↑</kbd> <kbd>↓</kbd> move your place &nbsp;·&nbsp; <kbd>P</kbd> play last 8 s &nbsp;·&nbsp; <kbd>U</kbd> undo';
+    : '<kbd>Space</kbd> record / stop &nbsp;·&nbsp; <kbd>F</kbd> flub: back to the last pause, pre-roll, read on &nbsp;·&nbsp; <kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>P</kbd> play last 8 s &nbsp;·&nbsp; <kbd>U</kbd> undo';
 }
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
@@ -453,8 +475,8 @@ document.addEventListener('keydown', async e => {
       const r = await api(`/api/undo?id=${sec.id}`, { method:'POST' }); tlDur = r.dur; showDur(); await loadWave();
       showReport(await api(`/api/qc?id=${sec.id}`)); say(r.undone ? 'Undid: ' + r.undone : 'Nothing to undo.');
     }
-    else if (k === 'ArrowDown' && mode !== 'cut') { e.preventDefault(); setPassage(curP + 1); }
-    else if (k === 'ArrowUp' && mode !== 'cut') { e.preventDefault(); setPassage(curP - 1); }
+    else if (k === 'ArrowDown' && mode !== 'cut') { e.preventDefault(); step(1); }
+    else if (k === 'ArrowUp' && mode !== 'cut') { e.preventDefault(); step(-1); }
   } catch (err) { say('Error: ' + err.message); if (mode !== 'recording') setMode('idle'); }
 });
 const press = key => document.dispatchEvent(new KeyboardEvent('keydown', { key }));

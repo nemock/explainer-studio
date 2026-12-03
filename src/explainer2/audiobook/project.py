@@ -330,7 +330,7 @@ class Book:
         _atomic(self.root / "roomtone.json", v)
         return v
 
-    def pauses(self, sid, t, window=40.0, min_len=0.25):
+    def pauses(self, sid, t, window=90.0, min_len=0.25):
         """Pause candidates before timeline time t, nearest first. Each is a cut point a
         little after the pause starts, plus the pause's full length (kept at the join)."""
         t0 = max(0.0, t - window)
