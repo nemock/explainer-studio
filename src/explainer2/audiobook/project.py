@@ -187,6 +187,22 @@ class Book:
         h.write_text("".join(l + "\n" for l in lines[:-1]))
         return last["why"]
 
+    def undo_preview(self, sid):
+        """What undo would do, without doing it: (why, seconds of reading it removes)."""
+        h = self.root / "chapters" / sid / "edl_history.jsonl"
+        lines = h.read_text().splitlines() if h.exists() else []
+        if not lines:
+            return None, 0.0
+        last = json.loads(lines[-1])
+        d = self.root / "chapters" / sid
+        after = 0.0
+        for e in last["edl"]:
+            p = d / f"{e['seg']}.wav"
+            if p.exists():
+                end = seg_seconds(p) if e.get("out") is None else min(e["out"], seg_seconds(p))
+                after += max(0.0, end - e.get("in", 0.0))
+        return last["why"], max(0.0, self.duration(sid) - after)
+
     def entries(self, sid):
         """edl entries with their resolved length and timeline start."""
         d = self.root / "chapters" / sid

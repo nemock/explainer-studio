@@ -131,7 +131,7 @@
         <button id="recBtn" class="primary">● Record</button>
         <button id="flubBtn">Flub · F</button>
         <button id="playBtn">▶ Last 8 s · P</button>
-        <button id="undoBtn">↶ Undo · U</button>
+        <button id="undoBtn">↶ Undo last edit · U</button>
         <span style="flex:1"></span>
         <button id="doneBtn">✓ Mark section done</button>
       </div>
@@ -373,7 +373,7 @@ function render(text) {
 }
 // ↓/↑ step paragraph by paragraph, so a passage taller than the screen never needs the
 // mouse; crossing the end of a passage moves to the next one. Passage IDs are unchanged.
-let curB = 0;
+let curB = 0, undoArm = 0;
 const blocks = el => [...el.children].filter(c => !c.classList.contains('pid') && !c.classList.contains('note'));
 function showBlock(scroll = true) {
   document.querySelectorAll('.blk').forEach(b => b.classList.remove('blk'));
@@ -453,7 +453,7 @@ function setMode(m) {
   $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
   $('help').innerHTML = m === 'cut'
     ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>P</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>Space</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
-    : '<kbd>Space</kbd> record / stop &nbsp;·&nbsp; <kbd>F</kbd> flub: back to the last pause, pre-roll, read on &nbsp;·&nbsp; <kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>P</kbd> play last 8 s &nbsp;·&nbsp; <kbd>U</kbd> undo';
+    : '<kbd>Space</kbd> record / stop &nbsp;·&nbsp; <kbd>F</kbd> flub: back to the last pause, pre-roll, read on &nbsp;·&nbsp; <kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>P</kbd> play last 8 s &nbsp;·&nbsp; <kbd>U</kbd> undo last edit (asks first if it removes reading)';
 }
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
@@ -472,6 +472,16 @@ document.addEventListener('keydown', async e => {
       if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t); else play(Math.max(0, tlDur - 8), tlDur);
     }
     else if ((k === 'u' || k === 'U') && mode === 'idle') {
+      // never drop reading silently: if undo would remove more than a few seconds,
+      // say exactly how much and wait for a second U within 5 s
+      const pk = await api(`/api/undo?id=${sec.id}&peek=1`, { method:'POST' });
+      if (!pk.why) { say('Nothing to undo.'); return; }
+      if (pk.removes > 5 && !(undoArm && performance.now() - undoArm < 5000)) {
+        undoArm = performance.now();
+        say(`Undo would remove ${fmt(pk.removes)} of reading (${pk.why}). Press U again within 5 s to confirm. To move your place, use ↑ ↓ instead.`);
+        return;
+      }
+      undoArm = 0;
       const r = await api(`/api/undo?id=${sec.id}`, { method:'POST' }); tlDur = r.dur; showDur(); await loadWave();
       showReport(await api(`/api/qc?id=${sec.id}`)); say(r.undone ? 'Undid: ' + r.undone : 'Nothing to undo.');
     }

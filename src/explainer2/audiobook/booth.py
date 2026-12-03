@@ -134,6 +134,9 @@ def run(root, open_browser=True):
                     if p == "/api/punch":
                         b = self._json()
                         return self._send(200, {"dur": book.punch(sid, float(b["t"]), float(b["len"]))})
+                    if p == "/api/undo" and self._q("peek"):
+                        why, secs = book.undo_preview(sid)
+                        return self._send(200, {"why": why, "removes": round(secs, 2)})
                     if p == "/api/undo":
                         why = book.undo(sid)
                         return self._send(200, {"undone": why, "dur": book.duration(sid)})
