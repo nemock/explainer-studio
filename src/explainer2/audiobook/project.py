@@ -264,6 +264,18 @@ class Book:
         m = len(x) // k
         return np.abs(x[:m * k]).reshape(m, k).max(axis=1).round(4).tolist()
 
+    def qc(self, sid):
+        """Quality of the last take (the last span in the edit list) and of the section."""
+        ents = self.entries(sid)
+        if not ents:
+            return {"take": None, "section": None}
+        last = ents[-1]
+        fl = self.floor_db()
+        take = audio_qc(self.read_range(sid, last["start"], last["start"] + last["len"]), fl)
+        dur = last["start"] + last["len"]
+        sec = audio_qc(self.read_range(sid, 0, dur), fl) if len(ents) > 1 else take
+        return {"take": take, "section": sec}
+
     # -- room tone / pauses
     def floor_db(self):
         rt = self.root / "roomtone.json"
@@ -343,6 +355,50 @@ class Book:
         lead = max(0.15, pause_len / 2)       # the half of the pause after the cut
         self.set_state(sid, pending_punch={"cut": cut, "lead": round(lead, 3)})
         return self.duration(sid)
+
+
+ACX_RMS = -20.0          # middle of ACX's -23..-18 dB RMS window, where mastering will put the voice
+ACX_FLOOR = -60.0
+
+
+def audio_qc(x, floor=None):
+    """Take quality in the operator's terms. Speech level is the RMS of the voiced frames;
+    'above room' is speech level minus the room floor. Mastering lifts the voice to about
+    -20 dB, and the room comes up by the same amount, so the mastered floor estimate is
+    floor + (-20 - speech). ACX rejects a floor above -60 dB."""
+    if not len(x):
+        return None
+    fdb = frame_db(x, 0.05)
+    if floor is None:
+        floor = float(np.percentile(fdb, 5)) if len(fdb) else -90.0
+    voiced = fdb[fdb > max(floor + 15, -55)]
+    peak = float(20 * np.log10(max(np.abs(x).max(), 1e-9)))
+    clips = int(np.sum(np.abs(x) >= 0.995))
+    out = {"dur": round(len(x) / SR, 2), "peak_db": round(peak, 1), "clips": clips,
+           "floor_db": round(floor, 1)}
+    if not len(voiced):
+        return {**out, "level": "bad", "verdict": "No voice detected", "notes": ["Nothing above the room noise."]}
+    speech = float(10 * np.log10(np.mean(10 ** (voiced / 10))))
+    snr = speech - floor
+    mastered_floor = floor + (ACX_RMS - speech)
+    notes, level = [], "good"
+    if clips or peak > -1.0:
+        level = "bad"; notes.append(f"Clipping ({clips} samples at full scale). Turn the gain down a little.")
+    elif peak > -3.0:
+        level = "warn"; notes.append(f"Peaks are hot ({peak:.1f} dB). A touch less gain is safer.")
+    if snr < 34:
+        level = "bad"; notes.append(f"Voice is only {snr:.0f} dB above the room. Move closer to the mic (2 to 3 in).")
+    elif snr < 40:
+        level = "warn" if level == "good" else level
+        notes.append(f"Voice is {snr:.0f} dB above the room. Workable; a little closer would give more margin.")
+    if speech < -32 and snr >= 34:
+        level = "warn" if level == "good" else level
+        notes.append(f"Voice level is low ({speech:.0f} dB). Raise the gain so loud words peak near -8.")
+    verdict = {"good": "Solid take", "warn": "Usable, see notes", "bad": "Fix before going on"}[level]
+    return {**out, "speech_db": round(speech, 1), "snr_db": round(snr, 1),
+            "mastered_floor_db": round(mastered_floor, 1),
+            "acx_floor_ok": mastered_floor <= ACX_FLOOR,
+            "level": level, "verdict": verdict, "notes": notes or ["Good level, clean peaks, quiet room."]}
 
 
 def _threshold(fdb, floor):

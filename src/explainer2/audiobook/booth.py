@@ -32,7 +32,8 @@ def summary(book):
                     "est_seconds": sum(p.get("est_seconds", 0) for p in s["passages"]),
                     "passages": len(s["passages"]), "state": st.get("state", "not_started"),
                     "dur": book.duration(s["id"]) if (book.root / "chapters" / s["id"]).exists() else 0,
-                    "stale": stale})
+                    "stale": stale,
+                    "quality": ((st.get("qc") or {}).get("section") or {}).get("level")})
     return out
 
 
@@ -105,6 +106,8 @@ def run(root, open_browser=True):
                     t0, t1 = float(self._q("t0", 0)), float(self._q("t1", 0))
                     return self._send(200, {"t0": t0, "t1": t1,
                                             "peaks": book.peaks(sid, t0, t1, int(self._q("n", 600)))})
+                if p == "/api/qc":
+                    return self._send(200, book.qc(sid))
                 if p == "/api/pauses":
                     return self._send(200, {"candidates": book.pauses(sid, float(self._q("t")))})
                 return self._send(404, {"error": "not found"})
@@ -123,7 +126,10 @@ def run(root, open_browser=True):
                         d = book.append(sid, self._q("seg"), self._body())
                         return self._send(200, {"seg_dur": round(d, 3)})
                     if p == "/api/seg/stop":
-                        return self._send(200, {"dur": book.stop(sid, self._q("seg"))})
+                        dur = book.stop(sid, self._q("seg"))
+                        q = book.qc(sid)
+                        book.set_state(sid, qc=q)
+                        return self._send(200, {"dur": dur, "qc": q})
                     if p == "/api/punch":
                         b = self._json()
                         return self._send(200, {"dur": book.punch(sid, float(b["t"]), float(b["len"]))})
