@@ -99,6 +99,12 @@ def main():
     assert book.undo(sid).startswith("start")
     assert book.undo(sid).startswith("punch")
     assert abs(book.duration(sid) - 4.8) < 0.05
+    # 5b. redo brings both back, in order; undo them again to carry on
+    assert book.redo(sid).startswith("punch") and book.redo(sid).startswith("start")
+    assert abs(book.duration(sid) - dur2) < 0.05 and book.redo(sid) is False
+    assert book.resume_passage(sid) is None or isinstance(book.resume_passage(sid), str)
+    book.undo(sid); book.undo(sid)
+    assert abs(book.duration(sid) - 4.8) < 0.05
 
     # 6. resume: a fresh Book sees the same timeline; a half-written segment survives
     seg3 = book.new_segment(sid)

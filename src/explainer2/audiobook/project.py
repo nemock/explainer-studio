@@ -166,12 +166,36 @@ class Book:
         except (OSError, ValueError):
             return []
 
-    def save_edl(self, sid, edl, why):
+    def save_edl(self, sid, edl, why, keep_redo=False):
         d = self.sdir(sid)
         prev = self.edl(sid)
         with (d / "edl_history.jsonl").open("a") as fh:
             fh.write(json.dumps({"at": time.time(), "why": why, "edl": prev}) + "\n")
         _atomic(d / "edl.json", edl)
+        if not keep_redo:                      # a new edit ends the redo chain
+            (d / "edl_redo.jsonl").unlink(missing_ok=True)
+
+    def _pop(self, sid, name):
+        h = self.root / "chapters" / sid / name
+        lines = h.read_text().splitlines() if h.exists() else []
+        if not lines:
+            return None
+        h.write_text("".join(l + "\n" for l in lines[:-1]))
+        return json.loads(lines[-1])
+
+    def redo(self, sid):
+        """Put back what the last undo took away."""
+        last = self._pop(sid, "edl_redo.jsonl")
+        if last is None:
+            return False
+        self.save_edl(sid, last["edl"], last["why"], keep_redo=True)
+        return last["why"]
+
+    def resume_passage(self, sid):
+        """The passage the recording now ends in: the one that was current when the last
+        kept take stopped (None for an empty section)."""
+        edl = self.edl(sid)
+        return edl[-1].get("passage") if edl else None
 
     def undo(self, sid):
         """Restore the edl as it was before the last change. Segments are never deleted,
@@ -183,6 +207,8 @@ class Book:
         if not lines:
             return False
         last = json.loads(lines[-1])
+        with (self.sdir(sid) / "edl_redo.jsonl").open("a") as fh:      # undo is redoable
+            fh.write(json.dumps({"at": time.time(), "why": last["why"], "edl": self.edl(sid)}) + "\n")
         _atomic(self.sdir(sid) / "edl.json", last["edl"])
         h.write_text("".join(l + "\n" for l in lines[:-1]))
         return last["why"]
@@ -266,6 +292,7 @@ class Book:
             fl = self.floor_db()
             on, off = speech_onset(y, fl), speech_end(y, fl)
             lead = e.pop("lead", None)
+            e["passage"] = self.state(sid).get("passage")    # where the reader was at stop
             if on is not None:
                 e["in"] = round(max(0.0, on - (lead if lead is not None else LEAD_S)), 3)
             if off is not None and off > (on or 0):

@@ -137,9 +137,16 @@ def run(root, open_browser=True):
                     if p == "/api/undo" and self._q("peek"):
                         why, secs = book.undo_preview(sid)
                         return self._send(200, {"why": why, "removes": round(secs, 2)})
-                    if p == "/api/undo":
-                        why = book.undo(sid)
-                        return self._send(200, {"undone": why, "dur": book.duration(sid)})
+                    if p in ("/api/undo", "/api/redo"):
+                        why = book.undo(sid) if p == "/api/undo" else book.redo(sid)
+                        rp = book.resume_passage(sid)
+                        if why:
+                            book.set_state(sid, passage=rp or book.section(sid)["passages"][0]["id"],
+                                           qc=book.qc(sid))
+                        return self._send(200, {"done": why, "dur": book.duration(sid), "passage": rp,
+                                                "can_undo": book.undo_preview(sid)[0] is not None,
+                                                "can_redo": (book.sdir(sid) / "edl_redo.jsonl").exists()
+                                                and bool((book.sdir(sid) / "edl_redo.jsonl").read_text().strip())})
                     if p == "/api/passage":
                         b = self._json()
                         book.set_state(sid, passage=b.get("passage"))

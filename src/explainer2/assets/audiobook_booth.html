@@ -64,6 +64,13 @@
   .passage > p, .passage > ul, .passage > blockquote { scroll-margin-top: 22vh; }
   .passage .blk { box-shadow: -14px 0 0 -10px var(--acc); }
   .passage { scroll-margin-top: 22vh; }
+  #modal { position:fixed; inset:0; background:#000a; display:flex; align-items:center; justify-content:center; z-index:50; }
+  #modal.hidden { display:none; }
+  #modal .box { background:#1b1f27; border:1px solid #39404c; border-radius:16px; padding:28px 32px; max-width:560px; }
+  #modal h3 { margin:0 0 10px; font-size:22px; } #modal p { color:#c9ced6; line-height:1.5; }
+  #modal .mbtns { display:flex; gap:12px; justify-content:flex-end; margin-top:18px; }
+  .passage .resume { position:absolute; left:12px; bottom:12px; font-size:12px; font-weight:600; color:#06140c;
+    background:#e6b450; border-radius:6px; padding:2px 8px; }
   .passage.cur { opacity:1; background:#161a21; box-shadow: inset 4px 0 0 var(--acc); }
   .pid { position:absolute; left:16px; top:22px; font:600 13px/1 ui-monospace, Menlo, monospace; color:var(--dim); }
   .passage p { margin:0 0 .65em; } .passage ul { margin:0 0 .65em; padding-left:1.1em; }
@@ -132,6 +139,7 @@
         <button id="flubBtn">Flub · F</button>
         <button id="playBtn">▶ Last 8 s · P</button>
         <button id="undoBtn">↶ Undo last edit · U</button>
+        <button id="redoBtn" disabled>↷ Redo · R</button>
         <span style="flex:1"></span>
         <button id="doneBtn">✓ Mark section done</button>
       </div>
@@ -141,6 +149,10 @@
   </div>
 </div>
 
+<div id="modal" class="hidden"><div class="box">
+  <h3 id="mTitle"></h3><p id="mBody"></p>
+  <div class="mbtns"><button id="mKeep" class="primary">Keep it · Esc</button><button id="mGo" class="danger"></button></div>
+</div></div>
 <script>
 const $ = id => document.getElementById(id);
 const SR = 48000;
@@ -327,7 +339,7 @@ async function stopRec() {
   setMode('saving');
   flush(); await chain;
   const r = await api(`/api/seg/stop?id=${sec.id}&seg=${seg}`, { method:'POST' });
-  seg = null; tlDur = r.dur; livePk = []; showDur(); setMode('idle'); showReport(r.qc);
+  seg = null; tlDur = r.dur; livePk = []; showDur(); setMode('idle'); showReport(r.qc); markResume(); $('redoBtn').disabled = true;
   await loadWave();
 }
 
@@ -453,12 +465,16 @@ function setMode(m) {
   $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
   $('help').innerHTML = m === 'cut'
     ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>P</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>Space</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
-    : '<kbd>Space</kbd> record / stop &nbsp;·&nbsp; <kbd>F</kbd> flub: back to the last pause, pre-roll, read on &nbsp;·&nbsp; <kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>P</kbd> play last 8 s &nbsp;·&nbsp; <kbd>U</kbd> undo last edit (asks first if it removes reading)';
+    : '<kbd>Space</kbd> record / stop &nbsp;·&nbsp; <kbd>F</kbd> flub: back to the last pause, pre-roll, read on &nbsp;·&nbsp; <kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>P</kbd> play last 8 s &nbsp;·&nbsp; <kbd>U</kbd> undo last edit (asks first) &nbsp;·&nbsp; <kbd>R</kbd> redo';
 }
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
 document.addEventListener('keydown', async e => {
   if (!sec || e.target.tagName === 'SELECT') return;
+  if (!$('modal').classList.contains('hidden')) {        // only Esc works while asking
+    if (e.key === 'Escape') closeModal(false);
+    e.preventDefault(); return;
+  }
   const k = e.key;
   try {
     if (k === ' ') { e.preventDefault();
@@ -471,20 +487,8 @@ document.addEventListener('keydown', async e => {
       e.preventDefault();
       if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t); else play(Math.max(0, tlDur - 8), tlDur);
     }
-    else if ((k === 'u' || k === 'U') && mode === 'idle') {
-      // never drop reading silently: if undo would remove more than a few seconds,
-      // say exactly how much and wait for a second U within 5 s
-      const pk = await api(`/api/undo?id=${sec.id}&peek=1`, { method:'POST' });
-      if (!pk.why) { say('Nothing to undo.'); return; }
-      if (pk.removes > 5 && !(undoArm && performance.now() - undoArm < 5000)) {
-        undoArm = performance.now();
-        say(`Undo would remove ${fmt(pk.removes)} of reading (${pk.why}). Press U again within 5 s to confirm. To move your place, use ↑ ↓ instead.`);
-        return;
-      }
-      undoArm = 0;
-      const r = await api(`/api/undo?id=${sec.id}`, { method:'POST' }); tlDur = r.dur; showDur(); await loadWave();
-      showReport(await api(`/api/qc?id=${sec.id}`)); say(r.undone ? 'Undid: ' + r.undone : 'Nothing to undo.');
-    }
+    else if ((k === 'u' || k === 'U') && mode === 'idle') { await doUndo(); }
+    else if ((k === 'r' || k === 'R') && mode === 'idle') { await doRedo(); }
     else if (k === 'ArrowDown' && mode !== 'cut') { e.preventDefault(); step(1); }
     else if (k === 'ArrowUp' && mode !== 'cut') { e.preventDefault(); step(-1); }
   } catch (err) { say('Error: ' + err.message); if (mode !== 'recording') setMode('idle'); }
@@ -494,6 +498,56 @@ $('recBtn').onclick = () => press(' ');
 $('flubBtn').onclick = () => press('f');
 $('playBtn').onclick = () => press('p');
 $('undoBtn').onclick = () => press('u');
+$('redoBtn').onclick = () => press('r');
+
+/* ================= undo / redo ================= */
+// Undo never removes more than a few seconds of reading without a real confirmation
+// (a dialog with its own button; the U key can't confirm it). After undo or redo the
+// script jumps to the passage where the recording now ends, marked "resume here".
+let modalDone = null;
+function askModal(title, body, go) {
+  $('mTitle').textContent = title; $('mBody').textContent = body; $('mGo').textContent = go;
+  $('modal').classList.remove('hidden'); $('mKeep').focus();
+  return new Promise(r => { modalDone = r; });
+}
+function closeModal(v) { $('modal').classList.add('hidden'); if (modalDone) { modalDone(v); modalDone = null; } }
+$('mKeep').onclick = () => closeModal(false);
+$('mGo').onclick = () => closeModal(true);
+const whatEdit = why => !why ? 'the last edit' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
+async function landed(r, verb) {
+  tlDur = r.dur; showDur(); await loadWave();
+  showReport(await api(`/api/qc?id=${sec.id}`));
+  const i = r.passage ? sec.passages.findIndex(p => p.id === r.passage) : 0;
+  setPassage(Math.max(0, i));
+  markResume();
+  $('redoBtn').disabled = !r.can_redo;
+  say(tlDur ? `${verb}. The recording now ends at ${fmt(tlDur)}, in ${sec.passages[Math.max(0, i)].id} (marked "resume here"). Press P to hear the end, Space to carry on.`
+            : `${verb}. Nothing is recorded in this section now. Press R to bring it back.`);
+}
+function markResume() {
+  document.querySelectorAll('.resume').forEach(b => b.remove());
+  if (!tlDur) return;
+  const el = document.querySelectorAll('.passage')[curP];
+  if (el) { const b = document.createElement('span'); b.className = 'resume'; b.textContent = 'resume here'; el.appendChild(b); }
+}
+async function doUndo() {
+  const pk = await api(`/api/undo?id=${sec.id}&peek=1`, { method:'POST' });
+  if (!pk.why) { say('Nothing to undo.'); return; }
+  if (pk.removes > 5) {
+    const ok = await askModal(`Remove ${fmt(pk.removes)} of reading?`,
+      `Undo takes back ${whatEdit(pk.why)}, which removes ${fmt(pk.removes)} from the end of this section. ` +
+      `You can bring it back with Redo (R). To move your place in the script instead, use ↑ ↓.`,
+      `Remove ${fmt(pk.removes)}`);
+    if (!ok) { say('Kept. Nothing changed.'); return; }
+  }
+  const r = await api(`/api/undo?id=${sec.id}`, { method:'POST' });
+  await landed(r, `Undid ${whatEdit(r.done)}`);
+}
+async function doRedo() {
+  const r = await api(`/api/redo?id=${sec.id}`, { method:'POST' });
+  if (!r.done) { say('Nothing to redo.'); return; }
+  await landed(r, `Redid ${whatEdit(r.done)}`);
+}
 
 /* ================= screens ================= */
 async function home() {
@@ -530,7 +584,7 @@ async function open(id) {
   document.querySelectorAll('.passage').forEach((el, i) => el.onclick = () => setPassage(i, false));
   const at = s.passages.findIndex(p => p.id === s.state.passage);
   setPassage(at >= 0 ? at : 0);
-  showDur(); setMode('idle'); await loadWave();
+  showDur(); setMode('idle'); await loadWave(); markResume();
   showReport(s.state.qc || (tlDur ? await api(`/api/qc?id=${id}`) : null));
   say(tlDur ? `Resuming at ${fmt(tlDur)}. Press P to hear where you stopped.` : 'Press Space when ready.');
 }
