@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{TITLE}} · Audiobook booth</title>
+<style>
+  :root { --bg:#14161a; --panel:#1d2026; --ink:#e9e6df; --dim:#8a8f99; --acc:#e0b04a; --rec:#e5484d; --ok:#46a758; --warn:#e0b04a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 -apple-system, "Helvetica Neue", sans-serif; }
+  header { position:sticky; top:0; z-index:5; background:#101216; border-bottom:1px solid #2a2e36; padding:10px 18px;
+           display:flex; gap:14px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:15px; margin:0; font-weight:600; }
+  .pill { padding:3px 9px; border-radius:999px; background:var(--panel); color:var(--dim); font-size:12px; }
+  .pill.rec { background:var(--rec); color:#fff; } .pill.cut { background:var(--acc); color:#000; }
+  button { background:#2b3039; color:var(--ink); border:1px solid #3a404b; border-radius:6px; padding:6px 12px; font-size:13px; cursor:pointer; }
+  button:hover { background:#353b46; } button.primary { background:var(--acc); color:#111; border-color:var(--acc); }
+  button.danger { background:var(--rec); border-color:var(--rec); color:#fff; }
+  select { background:#2b3039; color:var(--ink); border:1px solid #3a404b; border-radius:6px; padding:5px; }
+  #meter { width:160px; height:10px; background:#2b3039; border-radius:5px; overflow:hidden; }
+  #meterbar { height:100%; width:0; background:var(--ok); }
+  main { max-width:1100px; margin:0 auto; padding:18px; }
+  table { width:100%; border-collapse:collapse; }
+  td, th { padding:7px 8px; border-bottom:1px solid #262a31; text-align:left; font-size:14px; }
+  th { color:var(--dim); font-weight:500; font-size:12px; }
+  tr.sec { cursor:pointer; } tr.sec:hover { background:#1b1e24; }
+  .st { font-size:12px; padding:2px 7px; border-radius:4px; background:#2b3039; }
+  .st.recording { background:#5a2a2c; } .st.recorded { background:#2c4a33; } .st.approved, .st.mastered { background:var(--ok); color:#000; }
+  #page { font-family: Georgia, "Iowan Old Style", serif; font-size:27px; line-height:1.6; padding-bottom:45vh; }
+  .passage { position:relative; padding:10px 14px 10px 92px; margin:4px 0; border-radius:8px; opacity:.55; cursor:pointer; }
+  .passage.cur { opacity:1; background:#1c1f25; box-shadow: inset 4px 0 0 var(--acc); }
+  .pid { position:absolute; left:10px; top:16px; font:12px/1 ui-monospace, Menlo, monospace; color:var(--dim); }
+  .passage p { margin:0 0 .6em; } .passage li { margin-left:1em; } .passage blockquote { margin:0 0 .6em 1em; font-style:italic; color:#cfc8b8; }
+  .note { font:13px/1.4 -apple-system, sans-serif; color:var(--acc); margin-bottom:.5em; }
+  #dock { position:fixed; left:0; right:0; bottom:0; background:#0f1115ee; border-top:1px solid #2a2e36; padding:10px 18px; z-index:6; }
+  #wave { width:100%; height:90px; display:block; background:#15181d; border-radius:6px; }
+  #help { color:var(--dim); font-size:12.5px; margin-top:6px; } kbd { background:#2b3039; border-radius:3px; padding:0 5px; font-size:11px; color:var(--ink); }
+  #msg { margin-left:auto; font-size:13px; color:var(--acc); }
+  .hidden { display:none !important; }
+  .rt.good { color:var(--ok); } .rt.warn { color:var(--warn); } .rt.bad { color:var(--rec); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="ttl">{{TITLE}}</h1>
+  <span id="mode" class="pill">idle</span>
+  <span id="clock" class="pill">0:00</span>
+  <div id="meter"><div id="meterbar"></div></div>
+  <span id="peak" class="pill">peak –</span>
+  <select id="mic"></select>
+  <button id="homeBtn" class="hidden">All sections</button>
+  <span id="msg"></span>
+</header>
+
+<main id="home">
+  <p style="color:var(--dim)">Start each sitting with a room-tone check. Pick a section to read. Your place in every section is kept, so you can stop anywhere.</p>
+  <p><button id="rtBtn">Room-tone check (10 s of silence)</button> <span id="rtOut" class="rt"></span></p>
+  <table><thead><tr><th>Section</th><th>Title</th><th>Words</th><th>Est.</th><th>Recorded</th><th>State</th></tr></thead><tbody id="secs"></tbody></table>
+  <p style="margin-top:24px"><button id="finishSession" class="danger">Finish session (close the booth)</button></p>
+</main>
+
+<main id="section" class="hidden"><div id="page"></div></main>
+
+<div id="dock" class="hidden">
+  <canvas id="wave" width="2000" height="180"></canvas>
+  <div style="display:flex; gap:8px; margin-top:8px; align-items:center; flex-wrap:wrap">
+    <button id="recBtn" class="primary">Record (Space)</button>
+    <button id="flubBtn">Flub (F)</button>
+    <button id="playBtn">Play last 8 s (P)</button>
+    <button id="undoBtn">Undo (U)</button>
+    <span id="sdur" class="pill">0:00 kept</span>
+    <span style="flex:1"></span>
+    <button id="doneBtn">Section recorded</button>
+  </div>
+  <div id="help"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const SR = 48000;
+let ctx, stream, node, mode = 'idle', sec = null, curP = 0, seg = null;
+let pending = [], chain = Promise.resolve(), recT0 = 0, peakHold = -120, cands = [], ci = 0, tlDur = 0;
+let player = null, liveSecs = 0, rtCap = null;
+
+function fmt(s) { s = Math.max(0, s); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; }
+function say(t) { $('msg').textContent = t || ''; }
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+/* ---------------- mic: raw, no browser processing ---------------- */
+async function mic(deviceId) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  const audio = { echoCancellation:false, noiseSuppression:false, autoGainControl:false,
+                  channelCount:1, sampleRate:SR };
+  if (deviceId) audio.deviceId = { exact: deviceId };
+  stream = await navigator.mediaDevices.getUserMedia({ audio });
+  if (!ctx) {
+    ctx = new AudioContext({ sampleRate: SR });
+    await ctx.audioWorklet.addModule('/worklet.js');
+  }
+  if (ctx.sampleRate !== SR) say(`Warning: audio runs at ${ctx.sampleRate} Hz, not ${SR}. Recording is blocked.`);
+  const src = ctx.createMediaStreamSource(stream);
+  if (node) node.disconnect();
+  node = new AudioWorkletNode(ctx, 'booth-capture');
+  node.port.onmessage = e => onBlock(e.data);
+  src.connect(node);
+  const s = stream.getAudioTracks()[0].getSettings();
+  if (s.echoCancellation || s.noiseSuppression || s.autoGainControl)
+    say('Warning: the browser kept some voice processing on: ' + JSON.stringify({ec:s.echoCancellation,ns:s.noiseSuppression,agc:s.autoGainControl}));
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  $('mic').innerHTML = devs.map(d => `<option value="${d.deviceId}">${d.label || 'mic'}</option>`).join('');
+  $('mic').value = s.deviceId || '';
+}
+$('mic').onchange = () => mic($('mic').value);
+
+function onBlock(f) {
+  let pk = 0; for (let i = 0; i < f.length; i++) { const a = Math.abs(f[i]); if (a > pk) pk = a; }
+  const db = 20 * Math.log10(Math.max(pk, 1e-6));
+  $('meterbar').style.width = Math.max(0, Math.min(100, (db + 60) / 60 * 100)) + '%';
+  $('meterbar').style.background = db > -3 ? 'var(--rec)' : db > -9 ? 'var(--warn)' : 'var(--ok)';
+  if (rtCap) { rtCap.push(f); return; }
+  if (mode !== 'recording') return;
+  peakHold = Math.max(peakHold, db);
+  $('peak').textContent = `peak ${peakHold.toFixed(1)} dB`;
+  $('peak').style.background = peakHold > -3 ? 'var(--rec)' : '';
+  pending.push(f);
+  liveSecs += f.length / SR;
+  if (pending.reduce((a, b) => a + b.length, 0) >= SR / 2) flush();
+}
+function toI16(blocks) {
+  const n = blocks.reduce((a, b) => a + b.length, 0), out = new Int16Array(n);
+  let o = 0; for (const b of blocks) for (let i = 0; i < b.length; i++) { const v = Math.max(-1, Math.min(1, b[i])); out[o++] = v < 0 ? v * 32768 : v * 32767; }
+  return out;
+}
+function flush() {
+  if (!pending.length || !seg) return chain;
+  const data = toI16(pending), s = seg, id = sec.id; pending = [];
+  chain = chain.then(() => api(`/api/seg/chunk?id=${id}&seg=${s}`, { method:'POST', body:data.buffer }))
+               .catch(e => say('SAVE FAILED: ' + e.message + ' (stop and check the booth log)'));
+  return chain;
+}
+
+/* ---------------- recording ---------------- */
+async function startRec() {
+  if (ctx.state !== 'running') await ctx.resume();
+  if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
+  const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
+  seg = r.seg; pending = []; liveSecs = 0; peakHold = -120; recT0 = performance.now();
+  setMode('recording');
+}
+async function stopRec() {
+  if (mode !== 'recording') return;
+  setMode('saving');
+  flush(); await chain;
+  const r = await api(`/api/seg/stop?id=${sec.id}&seg=${seg}`, { method:'POST' });
+  seg = null; tlDur = r.dur; showDur(); setMode('idle'); await drawWave();
+}
+
+/* ---------------- flub: pick a cut, pre-roll, punch in ---------------- */
+async function flub() {
+  if (mode === 'recording') await stopRec();
+  if (mode !== 'idle') return;
+  const r = await api(`/api/pauses?id=${sec.id}&t=${tlDur}`);
+  cands = r.candidates; ci = 0;
+  if (!cands.length) { say('No pause found in the last 40 s. Use Undo, or read on.'); return; }
+  setMode('cut'); await drawWave(); auditionHint();
+}
+function auditionHint() {
+  const c = cands[ci];
+  say(`Cut ${ci + 1}/${cands.length}: ${fmt(c.t)} (${c.kind} pause, ${c.len.toFixed(2)} s), ${(tlDur - c.t).toFixed(1)} s back. ← earlier · → later · P hear it · Space punch in · Esc cancel`);
+}
+async function play(t0, t1, onend) {
+  if (player) { try { player.stop(); } catch (e) {} player = null; }
+  const buf = await (await fetch(`/api/audio?id=${sec.id}&t0=${t0}&t1=${t1}`)).arrayBuffer();
+  if (buf.byteLength <= 44) { onend && onend(); return; }
+  const ab = await ctx.decodeAudioData(buf);
+  player = ctx.createBufferSource(); player.buffer = ab; player.connect(ctx.destination);
+  player.onended = () => { player = null; onend && onend(); };
+  player.start();
+}
+async function punchIn() {
+  const c = cands[ci];
+  setMode('preroll');
+  const r = await api(`/api/punch?id=${sec.id}`, { method:'POST', body: JSON.stringify({ t:c.t, len:c.len }) });
+  tlDur = r.dur; showDur(); await drawWave();
+  say('Pre-roll… read on from the cut.');
+  await play(Math.max(0, c.t - 2.5), c.t, async () => { if (mode === 'preroll') { await startRec(); say('Recording from the cut.'); } });
+}
+
+/* ---------------- passages ---------------- */
+function render(text) {
+  return text.split(/\n\s*\n/).map(block => {
+    const lines = block.split('\n');
+    if (lines.every(l => l.startsWith('- '))) return '<ul>' + lines.map(l => `<li>${esc(l.slice(2))}</li>`).join('') + '</ul>';
+    if (lines.every(l => l.startsWith('> '))) return `<blockquote>${lines.map(l => esc(l.slice(2))).join('<br>')}</blockquote>`;
+    return `<p>${esc(block).replace(/\n/g, '<br>')}</p>`;
+  }).join('');
+}
+const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+function setPassage(i, scroll = true) {
+  const ps = document.querySelectorAll('.passage');
+  if (!ps.length) return;
+  curP = Math.max(0, Math.min(ps.length - 1, i));
+  ps.forEach((el, k) => el.classList.toggle('cur', k === curP));
+  if (scroll) ps[curP].scrollIntoView({ behavior:'smooth', block:'center' });
+  api(`/api/passage?id=${sec.id}`, { method:'POST', body: JSON.stringify({ passage: sec.passages[curP].id }) }).catch(() => {});
+}
+
+/* ---------------- waveform ---------------- */
+async function drawWave() {
+  const cv = $('wave'), g = cv.getContext('2d'), W = cv.width, Hh = cv.height;
+  g.clearRect(0, 0, W, Hh);
+  const span = 30, t1 = tlDur, t0 = Math.max(0, t1 - span);
+  if (t1 <= 0) return;
+  const r = await api(`/api/peaks?id=${sec.id}&t0=${t0}&t1=${t1}&n=1000`);
+  const x = t => (t - t0) / span * W;
+  g.fillStyle = '#6b8fb3';
+  r.peaks.forEach((p, i) => { const xx = (i / r.peaks.length) * (x(t1) - x(t0)) + x(t0), h = p * Hh * .9; g.fillRect(xx, Hh/2 - h/2, Math.max(1, W / r.peaks.length), Math.max(1, h)); });
+  g.fillStyle = '#8a8f99'; g.font = '22px sans-serif';
+  for (let s = Math.ceil(t0 / 5) * 5; s <= t1; s += 5) g.fillText(fmt(s), x(s) + 4, 24);
+  if (mode === 'cut' && cands.length) {
+    cands.forEach((c, k) => {
+      g.fillStyle = k === ci ? '#e0b04a' : '#e0b04a55';
+      g.fillRect(x(c.t) - (k === ci ? 3 : 1), 0, k === ci ? 6 : 2, Hh);
+    });
+    g.fillStyle = '#e5484d44'; g.fillRect(x(cands[ci].t), 0, W - x(cands[ci].t), Hh);
+  }
+}
+
+/* ---------------- modes, keys ---------------- */
+function setMode(m) {
+  mode = m;
+  const lab = { idle:'ready', recording:'● recording', saving:'saving…', cut:'choose cut', preroll:'pre-roll' }[m] || m;
+  $('mode').textContent = lab;
+  $('mode').className = 'pill' + (m === 'recording' ? ' rec' : (m === 'cut' || m === 'preroll') ? ' cut' : '');
+  $('recBtn').textContent = m === 'recording' ? 'Stop (Space)' : 'Record (Space)';
+  $('help').innerHTML = m === 'cut'
+    ? '<kbd>←</kbd>/<kbd>→</kbd> earlier / later pause · <kbd>P</kbd> hear the 4 s before the cut · <kbd>Space</kbd> punch in from there · <kbd>Esc</kbd> cancel'
+    : '<kbd>Space</kbd> record / stop · <kbd>F</kbd> flub: back to the last pause, pre-roll, read on · <kbd>↑</kbd>/<kbd>↓</kbd> move your place · <kbd>P</kbd> play last 8 s · <kbd>U</kbd> undo the last cut or take';
+}
+function showDur() { $('sdur').textContent = fmt(tlDur) + ' kept'; }
+setInterval(() => { if (mode === 'recording') $('clock').textContent = fmt(tlDur + liveSecs); }, 250);
+
+document.addEventListener('keydown', async e => {
+  if (!sec || e.target.tagName === 'SELECT') return;
+  const k = e.key;
+  try {
+    if (k === ' ') { e.preventDefault();
+      if (mode === 'idle') await startRec(); else if (mode === 'recording') await stopRec(); else if (mode === 'cut') await punchIn(); }
+    else if (k === 'f' || k === 'F') { e.preventDefault(); await flub(); }
+    else if (mode === 'cut' && k === 'ArrowLeft') { e.preventDefault(); ci = Math.min(cands.length - 1, ci + 1); auditionHint(); drawWave(); }
+    else if (mode === 'cut' && k === 'ArrowRight') { e.preventDefault(); ci = Math.max(0, ci - 1); auditionHint(); drawWave(); }
+    else if (k === 'Escape') { if (player) { try { player.stop(); } catch (x) {} } if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); drawWave(); } }
+    else if ((k === 'p' || k === 'P') && (mode === 'idle' || mode === 'cut')) {
+      e.preventDefault();
+      if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t); else play(Math.max(0, tlDur - 8), tlDur);
+    }
+    else if ((k === 'u' || k === 'U') && mode === 'idle') { const r = await api(`/api/undo?id=${sec.id}`, { method:'POST' }); tlDur = r.dur; showDur(); drawWave(); say(r.undone ? 'Undid: ' + r.undone : 'Nothing to undo.'); }
+    else if (k === 'ArrowDown' && mode !== 'cut') { e.preventDefault(); setPassage(curP + 1); }
+    else if (k === 'ArrowUp' && mode !== 'cut') { e.preventDefault(); setPassage(curP - 1); }
+  } catch (err) { say('Error: ' + err.message); setMode(mode === 'recording' ? 'recording' : 'idle'); }
+});
+$('recBtn').onclick = () => document.dispatchEvent(new KeyboardEvent('keydown', { key:' ' }));
+$('flubBtn').onclick = () => flub();
+$('playBtn').onclick = () => play(Math.max(0, tlDur - 8), tlDur);
+$('undoBtn').onclick = () => document.dispatchEvent(new KeyboardEvent('keydown', { key:'u' }));
+
+/* ---------------- screens ---------------- */
+async function home() {
+  if (mode === 'recording') await stopRec();
+  sec = null; $('home').classList.remove('hidden'); $('section').classList.add('hidden');
+  $('dock').classList.add('hidden'); $('homeBtn').classList.add('hidden'); setMode('idle'); say('');
+  const b = await api('/api/book');
+  if (b.roomtone) showRt(b.roomtone);
+  $('secs').innerHTML = b.sections.map(s => `<tr class="sec" data-id="${s.id}"><td>${s.id}</td><td>${esc(s.title)}${s.stale ? ' <span class="st recording">script changed since recording</span>' : ''}</td>
+    <td>${s.words}</td><td>${fmt(s.est_seconds)}</td><td>${s.dur ? fmt(s.dur) : ''}</td><td><span class="st ${s.state}">${s.state.replace('_',' ')}</span></td></tr>`).join('');
+  document.querySelectorAll('tr.sec').forEach(tr => tr.onclick = () => open(tr.dataset.id));
+}
+async function open(id) {
+  const s = await api(`/api/section?id=${id}`);
+  sec = s; tlDur = s.dur;
+  $('home').classList.add('hidden'); $('section').classList.remove('hidden'); $('dock').classList.remove('hidden'); $('homeBtn').classList.remove('hidden');
+  $('ttl').textContent = `${s.id} · ${s.title}`;
+  $('page').innerHTML = s.passages.map(p => `<div class="passage" data-id="${p.id}"><span class="pid">${p.id}</span>
+    ${(p.notes || []).length ? `<div class="note">${p.notes.map(esc).join(' · ')}</div>` : ''}${render(p.text)}</div>`).join('');
+  document.querySelectorAll('.passage').forEach((el, i) => el.onclick = () => setPassage(i, false));
+  const at = s.passages.findIndex(p => p.id === s.state.passage);
+  setPassage(at >= 0 ? at : 0);
+  showDur(); $('clock').textContent = fmt(tlDur); setMode('idle'); drawWave();
+  say(tlDur ? `Resuming at ${fmt(tlDur)}. Press P to hear where you stopped.` : 'Press Space when ready.');
+}
+$('homeBtn').onclick = () => { $('ttl').textContent = document.title.split(' · ')[0]; home(); };
+$('doneBtn').onclick = async () => {
+  if (mode === 'recording') await stopRec();
+  await api(`/api/state?id=${sec.id}`, { method:'POST', body: JSON.stringify({ state:'recorded' }) });
+  $('homeBtn').onclick();
+};
+$('finishSession').onclick = async () => { await api('/api/done', { method:'POST' }); document.body.innerHTML = '<main><h2>Booth closed. Everything is saved.</h2></main>'; };
+
+function showRt(v) { $('rtOut').className = 'rt ' + v.level; $('rtOut').textContent = `${v.note} (${v.at})`; }
+$('rtBtn').onclick = async () => {
+  if (ctx.state !== 'running') await ctx.resume();
+  rtCap = []; $('rtBtn').disabled = true;
+  for (let i = 10; i > 0; i--) { $('rtOut').className = 'rt'; $('rtOut').textContent = `Stay silent… ${i}`; await new Promise(r => setTimeout(r, 1000)); }
+  const data = toI16(rtCap); rtCap = null; $('rtBtn').disabled = false;
+  showRt(await api('/api/roomtone', { method:'POST', body:data.buffer }));
+};
+
+window.addEventListener('beforeunload', e => { if (mode === 'recording') { e.preventDefault(); e.returnValue = ''; } });
+(async () => {
+  try { await mic(); } catch (e) { say('Microphone: ' + e.message); }
+  await home();
+})();
+</script>
+</body>
+</html>

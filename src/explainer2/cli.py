@@ -651,6 +651,27 @@ def cmd_record(args):
     print(json.dumps(recorder.run(Project.load(args.project_dir), open_browser=not args.no_open), indent=2))
 
 
+def cmd_book(args):
+    """Audiobook booth (docs/audiobook-booth.md)."""
+    from .audiobook import booth
+    from .audiobook.project import Book
+    if args.action == "init":
+        if not args.script:
+            raise SystemExit("book init needs --script <audiobook script.json>")
+        b = Book.init(args.book_dir, args.script)
+        print(f"book ready: {b.root} ({len(b.sections())} sections)")
+    elif args.action == "record":
+        if args.detach:
+            booth.detach(args.book_dir, open_browser=not args.no_open)
+        else:
+            booth.run(args.book_dir, open_browser=not args.no_open)
+    elif args.action == "status":
+        b = Book(args.book_dir)
+        for s in booth.summary(b):
+            print(f"{s['id']:<10} {s['state']:<12} {s['dur']:>8.1f}s  {s['title']}"
+                  + ("  [script changed since recording]" if s["stale"] else ""))
+
+
 def cmd_adlib(args):
     proj = Project.load(args.project_dir)
     if jobqueue.should_route():           # mlx-whisper over every take: a model load
@@ -1037,6 +1058,15 @@ def main(argv=None):
     rc.add_argument("project_dir")
     rc.add_argument("--no-open", action="store_true", help="don't auto-open the browser")
     rc.set_defaults(func=cmd_record)
+
+    bk = sub.add_parser("book", help="audiobook booth: init a book project, record chapters with "
+                                     "punch-and-roll, show status (docs/audiobook-booth.md)")
+    bk.add_argument("action", choices=["init", "record", "status"])
+    bk.add_argument("book_dir")
+    bk.add_argument("--script", help="init: the audiobook script JSON (sections -> passages)")
+    bk.add_argument("--detach", action="store_true", help="record: run detached under caffeinate")
+    bk.add_argument("--no-open", action="store_true", help="record: don't open the browser")
+    bk.set_defaults(func=cmd_book)
 
     ad = sub.add_parser("adlib", help="FALLBACK drift check: the booth now ASR-checks takes live and writes "
                                       "work/adlib_report.json at Finish; run this only when that report is "
