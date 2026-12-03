@@ -97,7 +97,7 @@
     <div class="tiles">
       <div class="tile"><div class="k">Voice level</div><div class="v" id="tVoice">–</div><div class="s">aim −30 to −20</div></div>
       <div class="tile"><div class="k">Peak (2 s)</div><div class="v" id="tPeak">–</div><div class="s">keep under −3</div></div>
-      <div class="tile"><div class="k">Above room</div><div class="v" id="tSnr">–</div><div class="s">35 dB or more is great</div></div>
+      <div class="tile"><div class="k">Above room</div><div class="v" id="tSnr">–</div><div class="s">28 dB or more passes ACX</div></div>
       <div class="tile"><div class="k">Live check</div><div class="v" id="tLive" style="font-size:17px;font-family:-apple-system,sans-serif">–</div><div class="s" id="tLiveS">&nbsp;</div></div>
     </div>
   </div>
@@ -272,15 +272,14 @@ function drawMeter() {
   for (let d = -60; d <= 0; d += 6) { g.fillRect(x(d), barY + barH, 2, 8); if (d > -60) g.fillText(String(d), x(d) - (d === 0 ? 20 : 12), H - 2); }
   // tiles
   $('tVoice').textContent = st.speech == null ? '–' : st.speech.toFixed(0) + ' dB';
-  $('tVoice').className = 'v ' + (st.speech == null ? '' : st.speech > -18 ? 'warn' : st.speech >= -30 ? 'good' : 'warn');
+  $('tVoice').className = 'v ' + (st.speech == null ? '' : st.speech > -14 ? 'warn' : st.speech >= -50 ? 'good' : 'warn');
   $('tPeak').textContent = st.peak < -100 ? '–' : st.peak.toFixed(1);
   $('tPeak').className = 'v ' + (st.peak > -1 ? 'bad' : st.peak > -3 ? 'warn' : st.peak < -100 ? '' : 'good');
   $('tSnr').textContent = st.snr == null ? '–' : st.snr.toFixed(0) + ' dB';
-  $('tSnr').className = 'v ' + cls(st.snr, 35, 28);
+  $('tSnr').className = 'v ' + cls(st.snr, 28, 28);
   let live = '–', ls = roomFloor == null ? 'run a room-tone check' : ' ';
   if (st.peak > -1) { live = 'Clipping'; ls = 'turn the gain down'; $('tLive').className = 'v bad'; }
-  else if (st.snr != null && st.snr < 28) { live = 'Noisy / far'; ls = 'check for noise, or get closer'; $('tLive').className = 'v bad'; }
-  else if (st.snr != null && st.snr < 35) { live = 'Good'; ls = 'mastering handles the rest'; $('tLive').className = 'v warn'; }
+  else if (st.snr != null && st.snr < 28) { live = 'Noisy / far'; ls = 'would fail ACX: check for noise, or get closer'; $('tLive').className = 'v bad'; }
   else if (st.peak > -3) { live = 'Hot'; ls = 'a touch less gain'; $('tLive').className = 'v warn'; }
   else if (st.snr != null) { live = 'Sounds solid'; ls = 'level and room are good'; $('tLive').className = 'v good'; }
   else $('tLive').className = 'v';
@@ -300,7 +299,7 @@ function showReport(q) {
     <div class="nums">
       ${t.speech_db != null ? row('Voice', t.speech_db + ' dB') : ''}
       ${row('Peak', t.peak_db + ' dB', t.peak_db > -1 ? 'bad' : t.peak_db > -3 ? 'warn' : 'good')}
-      ${t.snr_db != null ? row('Above room', t.snr_db + ' dB', cls(t.snr_db, 35, 28)) : ''}
+      ${t.snr_db != null ? row('Above room', t.snr_db + ' dB', cls(t.snr_db, 28, 28)) : ''}
       ${t.mastered_floor_db != null ? row('ACX floor est.', t.mastered_floor_db + ' dB', t.acx_floor_ok ? 'good' : 'warn') : ''}
     </div>
     <ul>${t.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>

@@ -314,14 +314,15 @@ class Book:
         fdb = frame_db(x, 0.5)
         floor = float(np.median(fdb)) if len(fdb) else _db(x)
         peak = float(20 * np.log10(max(np.abs(x).max(), 1e-9))) if len(x) else -120.0
-        if floor < -65:
-            level, note = "good", f"quiet room: {floor:.1f} dB raw floor"
-        elif floor < -58:
-            level, note = "warn", (f"{floor:.1f} dB raw floor. Usable, but after mastering it may sit "
-                                   f"near ACX's -60 dB limit. Check for a fan or HVAC.")
+        # The room alone can't fail ACX: what counts is how far the voice sits above it,
+        # which each take's report judges. Only a genuinely loud room is flagged here.
+        if floor < -50:
+            level, note = "good", f"Room noted ({floor:.1f} dB). Each take's report says if it passes ACX."
+        elif floor < -40:
+            level, note = "warn", (f"Loud room ({floor:.1f} dB). Takes may still pass; the take report "
+                                   f"will say. If they don't, look for a fan or HVAC.")
         else:
-            level, note = "bad", (f"{floor:.1f} dB raw floor. Too noisy for ACX (-60 dB after mastering). "
-                                  f"Find the noise before recording.")
+            level, note = "bad", f"Very loud room ({floor:.1f} dB). Find the noise before recording."
         v = {"floor_db": round(floor, 1), "peak_db": round(peak, 1), "level": level, "note": note,
              "at": time.strftime("%Y-%m-%d %H:%M:%S")}
         _atomic(self.root / "roomtone.json", v)
@@ -381,6 +382,35 @@ class Book:
 
 ACX_RMS = -20.0          # middle of ACX's -23..-18 dB RMS window, where mastering will put the voice
 ACX_FLOOR = -60.0
+NR_DB = 10.0      # room reduction mastering applies (its denoiser allows up to 12 dB)
+
+
+def acx_preview(x):
+    """What ACX would measure on this take after mastering: hum filter, gentle denoise
+    (up to 12 dB, noise profile from the take's own quietest moments, so a stale room-tone
+    check can't skew it), gain to -20 dB RMS. Returns the quietest-0.5 s floor in dB.
+    A preview of the real mastering chain, used only to judge the take."""
+    from scipy.signal import stft, istft
+    from scipy.ndimage import uniform_filter1d
+    y = hum_filter(x)
+    if len(y) < SR:
+        return None
+    _, _, X = stft(y, SR, nperseg=2048)
+    p = np.abs(X) ** 2
+    e = p.sum(axis=0)
+    quiet = p[:, e <= np.percentile(e, 10)]
+    prof = quiet.mean(axis=1, keepdims=True) if quiet.shape[1] else p.min(axis=1, keepdims=True)
+    g = np.maximum(1 - 1.5 * prof / np.maximum(p, 1e-20), 10 ** (-12 / 20))
+    g = uniform_filter1d(g, 5, axis=1)
+    _, z = istft(X * g, SR, nperseg=2048)
+    z = z[:len(y)]
+    rms = float(np.sqrt(np.mean(z ** 2)))
+    if rms <= 0:
+        return None
+    z = z * (10 ** (ACX_RMS / 20) / rms)
+    w = SR // 2
+    win = [float(np.sqrt(np.mean(z[i:i + w] ** 2))) for i in range(0, len(z) - w, w // 4)]
+    return float(20 * np.log10(max(min(win), 1e-9))) if win else None
 
 
 def audio_qc(x, floor=None):
@@ -412,21 +442,24 @@ def audio_qc(x, floor=None):
         level = "bad"; notes.append(f"Clipping ({clips} samples at full scale). Turn the gain down a little.")
     elif peak > -3.0:
         level = "warn"; notes.append(f"Peaks are hot ({peak:.1f} dB). A touch less gain is safer.")
-    if snr < 28:
-        level = "bad"; notes.append(f"Voice is only {snr:.0f} dB above the room. Check for new noise, or get closer.")
-    elif snr < 35:
-        level = "warn" if level == "good" else level
-        notes.append(f"Voice is {snr:.0f} dB above the room. Fine; mastering's gentle noise reduction covers the rest.")
-    if stale:
-        level = "warn" if level == "good" else level
+    # Judge against ACX after mastering, not raw numbers: mastering lifts the voice to -20 dB
+    # and its noise reduction takes about NR_DB off the room, so the take fails only if
+    # the room would still land above -60 dB.
+    pv = acx_preview(x)
+    after = pv if pv is not None else mastered_floor - NR_DB
+    if after > ACX_FLOOR:
+        level = "bad"; notes.append(f"Too much room noise for ACX even after mastering (voice {snr:.0f} dB above "
+                                    f"the room). Check for new noise, or get closer.")
+    if stale and after > ACX_FLOOR - 6:
         notes.append("The room sounds louder than at the room-tone check. If you changed the gain, run the check again.")
-    if speech < -36 and snr >= 28:
+    if speech < -50:
         level = "warn" if level == "good" else level
-        notes.append(f"Voice level is low ({speech:.0f} dB). Raise the gain so loud words peak near -8.")
+        notes.append(f"Voice is very quiet ({speech:.0f} dB). Is the right mic selected?")
+    mastered_floor = after
     verdict = {"good": "Solid take", "warn": "Usable, see notes", "bad": "Fix before going on"}[level]
     return {**out, "speech_db": round(speech, 1), "snr_db": round(snr, 1),
             "mastered_floor_db": round(mastered_floor, 1),
-            "acx_floor_ok": mastered_floor <= ACX_FLOOR,
+            "acx_floor_ok": bool(mastered_floor <= ACX_FLOOR),
             "level": level, "verdict": verdict, "notes": notes or ["Good level, clean peaks, quiet room."]}
 
 
