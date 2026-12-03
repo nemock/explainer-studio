@@ -293,9 +293,11 @@ class Book:
             return {"take": None, "section": None}
         last = ents[-1]
         fl = self.floor_db()
-        take = audio_qc(self.read_range(sid, last["start"], last["start"] + last["len"]), fl)
+        rp = self.root / "roomtone.wav"
+        room = sf.read(str(rp), dtype="float32")[0][int(0.5 * SR):] if rp.exists() else None
+        take = audio_qc(self.read_range(sid, last["start"], last["start"] + last["len"]), fl, room)
         dur = last["start"] + last["len"]
-        sec = audio_qc(self.read_range(sid, 0, dur), fl) if len(ents) > 1 else take
+        sec = audio_qc(self.read_range(sid, 0, dur), fl, room) if len(ents) > 1 else take
         return {"take": take, "section": sec}
 
     # -- room tone / pauses
@@ -382,24 +384,33 @@ class Book:
 
 ACX_RMS = -20.0          # middle of ACX's -23..-18 dB RMS window, where mastering will put the voice
 ACX_FLOOR = -60.0
+PREVIEW_S = 180.0  # seconds of a section the ACX preview masters
 NR_DB = 10.0      # room reduction mastering applies (its denoiser allows up to 12 dB)
 
 
-def acx_preview(x):
+def acx_preview(x, room=None):
     """What ACX would measure on this take after mastering: hum filter, gentle denoise
     (up to 12 dB, noise profile from the take's own quietest moments, so a stale room-tone
     check can't skew it), gain to -20 dB RMS. Returns the quietest-0.5 s floor in dB.
     A preview of the real mastering chain, used only to judge the take."""
     from scipy.signal import stft, istft
     from scipy.ndimage import uniform_filter1d
+    x = x[-int(PREVIEW_S * SR):]                  # long sections: the recent part is enough
+    if room is not None and len(room) >= SR:
+        # the finished chapter file starts with room tone, and that is where ACX finds the floor
+        x = np.concatenate([room[:int(0.75 * SR)], x])
     y = hum_filter(x)
     if len(y) < SR:
         return None
     _, _, X = stft(y, SR, nperseg=2048)
     p = np.abs(X) ** 2
-    e = p.sum(axis=0)
-    quiet = p[:, e <= np.percentile(e, 10)]
-    prof = quiet.mean(axis=1, keepdims=True) if quiet.shape[1] else p.min(axis=1, keepdims=True)
+    if room is not None and len(room) >= SR:
+        _, _, N = stft(hum_filter(room), SR, nperseg=2048)
+        prof = np.mean(np.abs(N) ** 2, axis=1, keepdims=True)
+    else:
+        e = p.sum(axis=0)
+        quiet = p[:, e <= np.percentile(e, 10)]
+        prof = quiet.mean(axis=1, keepdims=True) if quiet.shape[1] else p.min(axis=1, keepdims=True)
     g = np.maximum(1 - 1.5 * prof / np.maximum(p, 1e-20), 10 ** (-12 / 20))
     g = uniform_filter1d(g, 5, axis=1)
     _, z = istft(X * g, SR, nperseg=2048)
@@ -413,13 +424,14 @@ def acx_preview(x):
     return float(20 * np.log10(max(min(win), 1e-9))) if win else None
 
 
-def audio_qc(x, floor=None):
+def audio_qc(x, floor=None, room=None):
     """Take quality in the operator's terms. Speech level is the RMS of the voiced frames;
     'above room' is speech level minus the room floor. Mastering lifts the voice to about
     -20 dB, and the room comes up by the same amount, so the mastered floor estimate is
     floor + (-20 - speech). ACX rejects a floor above -60 dB."""
     if not len(x):
         return None
+    x_raw = x
     raw_peak = float(20 * np.log10(max(np.abs(x).max(), 1e-9)))
     clips = int(np.sum(np.abs(x) >= 0.995))
     x = hum_filter(x)
@@ -447,12 +459,16 @@ def audio_qc(x, floor=None):
     # the room would still land above -60 dB.
     # The room as heard in this take's own pauses (frames well below the voice); with too
     # little pause to judge (a short, dense take), trust the room-tone check instead.
-    gaps = fdb[fdb < speech - 20]
-    room = float(np.median(gaps)) if len(gaps) >= 10 else floor
-    after = room + (ACX_RMS - speech) - NR_DB
+    pv = acx_preview(x_raw, room)
+    if pv is not None:
+        after = pv
+    else:   # no room tone on file: estimate from the take's own pauses
+        gaps = fdb[fdb < speech - 20]
+        rf = float(np.median(gaps)) if len(gaps) >= 10 else floor
+        after = rf + (ACX_RMS - speech) - NR_DB
     if after > ACX_FLOOR:
-        level = "bad"; notes.append(f"Too much room noise for ACX even after mastering (voice {snr:.0f} dB above "
-                                    f"the room). Check for new noise, or get closer.")
+        level = "bad"; notes.append(f"After mastering, the room noise would sit at {after:.1f} dB; ACX allows up to "
+                                    f"{ACX_FLOOR:.0f}. Check for new noise, or get closer.")
     if stale and after > ACX_FLOOR - 6:
         notes.append("The room sounds louder than at the room-tone check. If you changed the gain, run the check again.")
     if speech < -50:
@@ -463,7 +479,9 @@ def audio_qc(x, floor=None):
     return {**out, "speech_db": round(speech, 1), "snr_db": round(snr, 1),
             "mastered_floor_db": round(mastered_floor, 1),
             "acx_floor_ok": bool(mastered_floor <= ACX_FLOOR),
-            "level": level, "verdict": verdict, "notes": notes or ["Good level, clean peaks, quiet room."]}
+            "level": level, "verdict": verdict,
+            "notes": notes or [f"Passes ACX after mastering: room at {mastered_floor:.1f} dB (limit {ACX_FLOOR:.0f}), "
+                               f"no clipping."]}
 
 
 def _threshold(fdb, floor):
