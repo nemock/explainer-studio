@@ -445,8 +445,11 @@ def audio_qc(x, floor=None):
     # Judge against ACX after mastering, not raw numbers: mastering lifts the voice to -20 dB
     # and its noise reduction takes about NR_DB off the room, so the take fails only if
     # the room would still land above -60 dB.
-    pv = acx_preview(x)
-    after = pv if pv is not None else mastered_floor - NR_DB
+    # The room as heard in this take's own pauses (frames well below the voice); with too
+    # little pause to judge (a short, dense take), trust the room-tone check instead.
+    gaps = fdb[fdb < speech - 20]
+    room = float(np.median(gaps)) if len(gaps) >= 10 else floor
+    after = room + (ACX_RMS - speech) - NR_DB
     if after > ACX_FLOOR:
         level = "bad"; notes.append(f"Too much room noise for ACX even after mastering (voice {snr:.0f} dB above "
                                     f"the room). Check for new noise, or get closer.")
