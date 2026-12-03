@@ -106,6 +106,15 @@ def main():
     b2 = Book(tmp / "book")
     assert abs(b2.duration(sid) - 5.3) < 0.05, b2.duration(sid)
 
+    # 6b. key thunks at both ends of a take are trimmed off; the voice keeps 0.4 s / 0.5 s
+    click = (np.clip(rng.normal(0, 0.5, int(0.03 * SR)), -1, 1) * 32767).astype("<i2").tobytes()
+    data = click + speech([("p", 0.9), ("w", 1.0), ("p", 1.2)]) + click + speech([("p", 0.1)])
+    b2.stop(sid, seg3)
+    before = b2.duration(sid)
+    seg4, after = record(b2, sid, data)
+    added = after - before
+    assert abs(added - (0.4 + 1.0 + 0.5)) < 0.08, added
+
     # 7. HTTP server end to end on a spare port
     os.environ["EXPLAINER_RECORDER_PORT"] = "8799"
     import importlib
@@ -128,11 +137,11 @@ def main():
     bk = call("/api/book")
     assert bk["sections"][0]["id"] == "CH01"
     s = call("/api/section?id=CH01")
-    assert abs(s["dur"] - 5.3) < 0.05
+    assert abs(s["dur"] - after) < 0.05
     seg = call("/api/seg/start?id=CH01&sr=48000", b"")["seg"]
     call(f"/api/seg/chunk?id=CH01&seg={seg}", speech([("p", 0.3), ("w", 1.0)]))
     dur = call(f"/api/seg/stop?id=CH01&seg={seg}", b"")["dur"]
-    assert abs(dur - 6.6) < 0.05, dur
+    assert abs(dur - (after + 1.3)) < 0.06, dur
     wav = call(f"/api/audio?id=CH01&t0=0&t1={dur}")
     assert wav[:4] == b"RIFF" and len(wav) > SR * 2 * 6
     cands = call(f"/api/pauses?id=CH01&t={dur}")["candidates"]

@@ -26,6 +26,8 @@ import numpy as np
 import soundfile as sf
 
 SR = 48000
+LEAD_S = 0.4              # kept before the first word of a take that is not a punch-in
+TAIL_S = 0.5              # kept after the last word of every take
 HEADER = 44
 FADE_S = 0.008            # fade at each join; joins sit inside pauses, so this is inaudible
 STATES = ("not_started", "recording", "recorded", "reviewed", "approved", "mastered")
@@ -72,6 +74,20 @@ def frame_db(x, frame_s=0.02):
     f = x[:k * n].reshape(k, n).astype(np.float64)
     rms = np.sqrt(np.mean(f * f, axis=1))
     return 20 * np.log10(np.maximum(rms, 1e-9))
+
+
+def hum_filter(x):
+    """What mastering will do to the low end anyway: 90 Hz high-pass plus notches at
+    60/120/180 Hz. Levels are judged after it, so mains hum and HVAC rumble (most of this
+    room's raw noise, measured 2026-12-03) don't count against a take."""
+    from scipy.signal import butter, iirnotch, sosfilt, tf2sos
+    if len(x) < 64:
+        return x
+    y = sosfilt(butter(4, 90, "highpass", fs=SR, output="sos"), x)
+    for f0 in (60, 120, 180):
+        b, a = iirnotch(f0, 30, SR)
+        y = sosfilt(tf2sos(b, a), y)
+    return y.astype(np.float32)
 
 
 def text_hash(text):
@@ -220,18 +236,24 @@ class Book:
         return seg_seconds(p)
 
     def stop(self, sid, seg):
-        """Close a segment. If it followed a punch, trim its lead-in so the pause at the
-        join matches the pause the original read had there."""
+        """Close a segment and trim it to the voice, which also drops the thunk of the key
+        that started or stopped it (a click is too short to count as voice). After a
+        punch the lead-in is sized so the join keeps the original read's pause; otherwise
+        the take keeps LEAD_S before the first word and TAIL_S after the last."""
         p = self.sdir(sid) / f"{seg}.wav"
         fix_header(p)
         edl = self.edl(sid)
         e = next((x for x in edl if x["seg"] == seg), None)
-        if e is not None and e.get("lead") is not None:
+        if e is not None:
             x, _ = sf.read(str(p), dtype="float32")
-            on = speech_onset(x, self.floor_db())
+            y = hum_filter(x)
+            fl = self.floor_db()
+            on, off = speech_onset(y, fl), speech_end(y, fl)
+            lead = e.pop("lead", None)
             if on is not None:
-                e["in"] = round(max(0.0, on - e["lead"]), 3)
-            e.pop("lead", None)
+                e["in"] = round(max(0.0, on - (lead if lead is not None else LEAD_S)), 3)
+            if off is not None and off > (on or 0):
+                e["out"] = round(min(len(x) / SR, off + TAIL_S), 3)
             _atomic(self.sdir(sid) / "edl.json", edl)
         return self.duration(sid)
 
@@ -288,7 +310,7 @@ class Book:
         p = self.root / "roomtone.wav"
         p.write_bytes(_wav_header(SR, len(data) - len(data) % 2) + data[:len(data) - len(data) % 2])
         x, _ = sf.read(str(p), dtype="float32")
-        x = x[int(0.5 * SR):]                 # skip the click of arming the mic
+        x = hum_filter(x[int(0.5 * SR):])     # skip the click of arming the mic; judge after hum removal
         fdb = frame_db(x, 0.5)
         floor = float(np.median(fdb)) if len(fdb) else _db(x)
         peak = float(20 * np.log10(max(np.abs(x).max(), 1e-9))) if len(x) else -120.0
@@ -368,12 +390,16 @@ def audio_qc(x, floor=None):
     floor + (-20 - speech). ACX rejects a floor above -60 dB."""
     if not len(x):
         return None
+    raw_peak = float(20 * np.log10(max(np.abs(x).max(), 1e-9)))
+    clips = int(np.sum(np.abs(x) >= 0.995))
+    x = hum_filter(x)
     fdb = frame_db(x, 0.05)
+    own_floor = float(np.percentile(fdb, 5)) if len(fdb) else -90.0
+    stale = floor is not None and own_floor > floor + 10
     if floor is None:
         floor = float(np.percentile(fdb, 5)) if len(fdb) else -90.0
     voiced = fdb[fdb > max(floor + 15, -55)]
-    peak = float(20 * np.log10(max(np.abs(x).max(), 1e-9)))
-    clips = int(np.sum(np.abs(x) >= 0.995))
+    peak = raw_peak
     out = {"dur": round(len(x) / SR, 2), "peak_db": round(peak, 1), "clips": clips,
            "floor_db": round(floor, 1)}
     if not len(voiced):
@@ -386,12 +412,15 @@ def audio_qc(x, floor=None):
         level = "bad"; notes.append(f"Clipping ({clips} samples at full scale). Turn the gain down a little.")
     elif peak > -3.0:
         level = "warn"; notes.append(f"Peaks are hot ({peak:.1f} dB). A touch less gain is safer.")
-    if snr < 34:
-        level = "bad"; notes.append(f"Voice is only {snr:.0f} dB above the room. Move closer to the mic (2 to 3 in).")
-    elif snr < 40:
+    if snr < 28:
+        level = "bad"; notes.append(f"Voice is only {snr:.0f} dB above the room. Check for new noise, or get closer.")
+    elif snr < 35:
         level = "warn" if level == "good" else level
-        notes.append(f"Voice is {snr:.0f} dB above the room. Workable; a little closer would give more margin.")
-    if speech < -32 and snr >= 34:
+        notes.append(f"Voice is {snr:.0f} dB above the room. Fine; mastering's gentle noise reduction covers the rest.")
+    if stale:
+        level = "warn" if level == "good" else level
+        notes.append("The room sounds louder than at the room-tone check. If you changed the gain, run the check again.")
+    if speech < -36 and snr >= 28:
         level = "warn" if level == "good" else level
         notes.append(f"Voice level is low ({speech:.0f} dB). Raise the gain so loud words peak near -8.")
     verdict = {"good": "Solid take", "warn": "Usable, see notes", "bad": "Fix before going on"}[level]
@@ -407,11 +436,26 @@ def _threshold(fdb, floor):
     return min(base + 12, -38.0)
 
 
-def speech_onset(x, floor=None, hold_s=0.06):
+def speech_end(x, floor=None, hold_s=0.15):
+    """End (s) of the last sound lasting at least hold_s; key clicks are shorter."""
     fdb = frame_db(x)
     if not len(fdb):
         return None
-    loud = fdb >= _threshold(fdb, floor) + 6
+    loud = fdb >= _threshold(fdb, floor) + 10
+    need = max(1, int(hold_s / 0.02))
+    run = 0
+    for i in range(len(loud) - 1, -1, -1):
+        run = run + 1 if loud[i] else 0
+        if run >= need:
+            return (i + need) * 0.02
+    return None
+
+
+def speech_onset(x, floor=None, hold_s=0.15):
+    fdb = frame_db(x)
+    if not len(fdb):
+        return None
+    loud = fdb >= _threshold(fdb, floor) + 10
     need = max(1, int(hold_s / 0.02))
     run = 0
     for i, v in enumerate(loud):

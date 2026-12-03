@@ -97,7 +97,7 @@
     <div class="tiles">
       <div class="tile"><div class="k">Voice level</div><div class="v" id="tVoice">–</div><div class="s">aim −30 to −20</div></div>
       <div class="tile"><div class="k">Peak (2 s)</div><div class="v" id="tPeak">–</div><div class="s">keep under −3</div></div>
-      <div class="tile"><div class="k">Above room</div><div class="v" id="tSnr">–</div><div class="s">aim 40 dB or more</div></div>
+      <div class="tile"><div class="k">Above room</div><div class="v" id="tSnr">–</div><div class="s">35 dB or more is great</div></div>
       <div class="tile"><div class="k">Live check</div><div class="v" id="tLive" style="font-size:17px;font-family:-apple-system,sans-serif">–</div><div class="s" id="tLiveS">&nbsp;</div></div>
     </div>
   </div>
@@ -107,7 +107,7 @@
 <main id="home">
   <div class="card">
     <h2>Before you read</h2>
-    <div class="muted">Start each sitting with a room-tone check. Mic 2 to 3 inches away, slightly off to the side. Speak a line and set the gain so loud words peak around −8 on the meter.</div>
+    <div class="muted">Set the gain first: speak a line so loud words peak around −10 to −6. Then run the room-tone check, and run it again whenever you change the gain or the mic position. Readouts ignore mains hum and rumble below 90 Hz, because mastering removes them.</div>
     <div style="margin-top:14px; display:flex; align-items:center;"><button id="rtBtn" class="primary">Room-tone check · 10 s of silence</button><span id="rtOut" class="rtline"></span></div>
   </div>
   <div class="card" style="padding:6px 8px">
@@ -140,7 +140,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const SR = 48000;
-let ctx, stream, node, mode = 'idle', sec = null, curP = 0, seg = null, roomFloor = null;
+let ctx, stream, node, meterNode, mode = 'idle', sec = null, curP = 0, seg = null, roomFloor = null;
 let pending = [], chain = Promise.resolve(), cands = [], ci = 0, tlDur = 0;
 let player = null, liveSecs = 0, rtCap = null;
 let frames = [];                  // live: {t, db, pk} per ~85 ms block, last few seconds
@@ -167,9 +167,18 @@ async function mic(deviceId) {
   if (ctx.sampleRate !== SR) say(`Warning: audio runs at ${ctx.sampleRate} Hz, not ${SR}. Recording is blocked.`);
   const src = ctx.createMediaStreamSource(stream);
   if (node) node.disconnect();
-  node = new AudioWorkletNode(ctx, 'booth-capture');
+  if (meterNode) meterNode.disconnect();
+  node = new AudioWorkletNode(ctx, 'booth-capture');          // raw: what gets recorded
   node.port.onmessage = e => onBlock(e.data);
   src.connect(node);
+  // metering path: the same hum/rumble filter mastering applies (90 Hz high-pass, notches
+  // at 60/120/180 Hz), so the readouts judge what will be left after mastering
+  meterNode = new AudioWorkletNode(ctx, 'booth-capture');
+  meterNode.port.onmessage = e => onMeter(e.data);
+  let last = src;
+  const chainF = [['highpass', 90, 0.54], ['highpass', 90, 1.31], ['notch', 60, 30], ['notch', 120, 30], ['notch', 180, 30]];
+  for (const [type, f, q] of chainF) { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; last.connect(b); last = b; }
+  last.connect(meterNode);
   const s = stream.getAudioTracks()[0].getSettings();
   if (s.echoCancellation || s.noiseSuppression || s.autoGainControl) say('Warning: the browser kept some voice processing on.');
   const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
@@ -178,12 +187,18 @@ async function mic(deviceId) {
 }
 $('mic').onchange = () => mic($('mic').value);
 
-function onBlock(f) {
-  let pk = 0, ss = 0;
-  for (let i = 0; i < f.length; i++) { const a = Math.abs(f[i]); if (a > pk) pk = a; ss += f[i] * f[i]; }
+let rawPk = -120;
+function onMeter(f) {      // filtered copy: voice level and distance above the room
+  let ss = 0; for (let i = 0; i < f.length; i++) ss += f[i] * f[i];
   const now = performance.now() / 1000;
-  const db = 10 * Math.log10(Math.max(ss / f.length, 1e-12)), pkdb = 20 * Math.log10(Math.max(pk, 1e-6));
-  frames.push({ t:now, db, pk:pkdb }); while (frames.length && frames[0].t < now - 4) frames.shift();
+  frames.push({ t:now, db: 10 * Math.log10(Math.max(ss / f.length, 1e-12)), pk: rawPk });
+  while (frames.length && frames[0].t < now - 4) frames.shift();
+}
+function onBlock(f) {      // raw: peaks (clipping happens before any filter) and recording
+  let pk = 0;
+  for (let i = 0; i < f.length; i++) { const a = Math.abs(f[i]); if (a > pk) pk = a; }
+  const now = performance.now() / 1000, pkdb = 20 * Math.log10(Math.max(pk, 1e-6));
+  rawPk = pkdb;
   if (pkdb >= peakHold.db || now - peakHold.t > 2) peakHold = { db:pkdb, t:now };
   if (rtCap) { rtCap.push(f); return; }
   if (mode !== 'recording') return;
@@ -239,11 +254,11 @@ function drawMeter() {
   $('tPeak').textContent = st.peak < -100 ? '–' : st.peak.toFixed(1);
   $('tPeak').className = 'v ' + (st.peak > -1 ? 'bad' : st.peak > -3 ? 'warn' : st.peak < -100 ? '' : 'good');
   $('tSnr').textContent = st.snr == null ? '–' : st.snr.toFixed(0) + ' dB';
-  $('tSnr').className = 'v ' + cls(st.snr, 40, 34);
+  $('tSnr').className = 'v ' + cls(st.snr, 35, 28);
   let live = '–', ls = roomFloor == null ? 'run a room-tone check' : ' ';
   if (st.peak > -1) { live = 'Clipping'; ls = 'turn the gain down'; $('tLive').className = 'v bad'; }
-  else if (st.snr != null && st.snr < 34) { live = 'Too far / quiet'; ls = 'move closer to the mic'; $('tLive').className = 'v bad'; }
-  else if (st.snr != null && st.snr < 40) { live = 'A bit quiet'; ls = 'a little closer helps'; $('tLive').className = 'v warn'; }
+  else if (st.snr != null && st.snr < 28) { live = 'Noisy / far'; ls = 'check for noise, or get closer'; $('tLive').className = 'v bad'; }
+  else if (st.snr != null && st.snr < 35) { live = 'Good'; ls = 'mastering handles the rest'; $('tLive').className = 'v warn'; }
   else if (st.peak > -3) { live = 'Hot'; ls = 'a touch less gain'; $('tLive').className = 'v warn'; }
   else if (st.snr != null) { live = 'Sounds solid'; ls = 'level and room are good'; $('tLive').className = 'v good'; }
   else $('tLive').className = 'v';
@@ -263,7 +278,7 @@ function showReport(q) {
     <div class="nums">
       ${t.speech_db != null ? row('Voice', t.speech_db + ' dB') : ''}
       ${row('Peak', t.peak_db + ' dB', t.peak_db > -1 ? 'bad' : t.peak_db > -3 ? 'warn' : 'good')}
-      ${t.snr_db != null ? row('Above room', t.snr_db + ' dB', cls(t.snr_db, 40, 34)) : ''}
+      ${t.snr_db != null ? row('Above room', t.snr_db + ' dB', cls(t.snr_db, 35, 28)) : ''}
       ${t.mastered_floor_db != null ? row('ACX floor est.', t.mastered_floor_db + ' dB', t.acx_floor_ok ? 'good' : 'warn') : ''}
     </div>
     <ul>${t.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>
