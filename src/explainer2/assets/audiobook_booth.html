@@ -141,6 +141,7 @@
         <button id="undoBtn">↶ Undo last edit · U</button>
         <button id="redoBtn" disabled>↷ Redo · R</button>
         <span style="flex:1"></span>
+        <button id="restartBtn">⟲ Start over from the top</button>
         <button id="doneBtn">✓ Mark section done</button>
       </div>
       <div id="help"></div>
@@ -499,6 +500,19 @@ $('flubBtn').onclick = () => press('f');
 $('playBtn').onclick = () => press('p');
 $('undoBtn').onclick = () => press('u');
 $('redoBtn').onclick = () => press('r');
+$('restartBtn').onclick = async () => {
+  if (mode === 'recording') await stopRec();
+  if (tlDur > 0) {
+    const ok = await askModal('Start this section over from the top?',
+      `This sets aside the ${fmt(tlDur)} recorded so far and puts you back at the first passage. ` +
+      `Nothing is deleted: Undo (U) right after brings it all back.`, 'Start over');
+    if (!ok) { say('Kept. Nothing changed.'); return; }
+  }
+  const r = await api(`/api/restart?id=${sec.id}`, { method:'POST' });
+  tlDur = r.dur; showDur(); base = { t0:0, t1:0, peaks:[] }; await loadWave(); drawWave();
+  setPassage(0); markResume(); showReport(null); $('redoBtn').disabled = true;
+  say('Starting from the top. Press Space when ready.');
+};
 
 /* ================= undo / redo ================= */
 // Undo never removes more than a few seconds of reading without a real confirmation
@@ -513,7 +527,7 @@ function askModal(title, body, go) {
 function closeModal(v) { $('modal').classList.add('hidden'); if (modalDone) { modalDone(v); modalDone = null; } }
 $('mKeep').onclick = () => closeModal(false);
 $('mGo').onclick = () => closeModal(true);
-const whatEdit = why => !why ? 'the last edit' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
+const whatEdit = why => !why ? 'the last edit' : why.startsWith('start over') ? 'starting over' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
 async function landed(r, verb) {
   tlDur = r.dur; showDur(); await loadWave();
   showReport(await api(`/api/qc?id=${sec.id}`));

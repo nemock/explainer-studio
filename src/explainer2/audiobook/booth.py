@@ -137,6 +137,9 @@ def run(root, open_browser=True):
                     if p == "/api/undo" and self._q("peek"):
                         why, secs = book.undo_preview(sid)
                         return self._send(200, {"why": why, "removes": round(secs, 2)})
+                    if p == "/api/restart":
+                        first = book.start_over(sid)
+                        return self._send(200, {"dur": book.duration(sid), "passage": first})
                     if p in ("/api/undo", "/api/redo"):
                         why = book.undo(sid) if p == "/api/undo" else book.redo(sid)
                         rp = book.resume_passage(sid)

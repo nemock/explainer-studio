@@ -183,6 +183,15 @@ class Book:
         h.write_text("".join(l + "\n" for l in lines[:-1]))
         return json.loads(lines[-1])
 
+    def start_over(self, sid):
+        """Read the section again from the top. The old takes stay on disk and one Undo
+        brings them all back."""
+        if self.edl(sid):
+            self.save_edl(sid, [], "start over from the top")
+        first = self.section(sid)["passages"][0]["id"]
+        self.set_state(sid, passage=first, qc=None)
+        return first
+
     def redo(self, sid):
         """Put back what the last undo took away."""
         last = self._pop(sid, "edl_redo.jsonl")
