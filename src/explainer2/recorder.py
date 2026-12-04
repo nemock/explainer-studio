@@ -162,6 +162,29 @@ def _load_segments(proj):
                     "plan_slug": _slug, "plan_role": _role,
                 })
                 _next += 1
+    # A pronunciation authored once reaches every card that says the name, Shorts hook and
+    # outro cards included (operator 2026-12-04, #22: the guide sat on one card, later cards
+    # and the Shorts cards had none, and he dropped "Ankit Maheshwari" from a hook rather
+    # than stumble). Shorts cards have no note of their own, so this is their only route.
+    # Whole-word match, the same rule sayHtml applies when it draws the guide.
+    _say_map = {}
+    for s in seg_list:
+        for _name, _ph in s.get("say") or []:
+            _say_map.setdefault(_name, _ph)
+            # a full name's surname carries its own part of the guide, so a later card that
+            # says just "Rota" still gets "ROH-tah" (only when the words line up one to one)
+            _nw, _pw = _name.split(), _ph.split()
+            if len(_nw) > 1 and len(_nw) == len(_pw):
+                _say_map.setdefault(_nw[-1], _pw[-1])
+    for s in seg_list:
+        _have = {n for n, _ in (s.get("say") or [])}
+        _add = [[n, ph] for n, ph in _say_map.items() if n not in _have
+                and re.search(rf"(?<![A-Za-z]){re.escape(n)}(?![A-Za-z])", s["text"])]
+        # a surname whose full name is already guided on this card would draw its guide twice
+        _full = _have | {n for n, _ in _add}
+        _add = [[n, ph] for n, ph in _add if not any(n != f and n in f.split() for f in _full)]
+        if _add:
+            s["say"] = (s.get("say") or []) + _add
     stem = {s["id"]: (s.get("clip") or f"seg_{s['id']:03d}") for s in seg_list}
     return seg_list, stem
 
