@@ -4,184 +4,196 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{TITLE}} — record voiceover</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-  :root { --bg:#0b1020; --fg:#f5f7ff; --accent:#5b8cff; --good:#3ddc84; --bad:#ff7a59;
-          --warn:#ffd166; --line:#20284a; --card:#121a33; --red:#ff4d5e; }
+  /* Studio HUD: graphite ground, one colour per state.
+     cyan = ready/armed, red = recording, green = good, amber = attention */
+  :root { --bg:#07090C; --bar:#0A0D11; --card:#0C1015; --panel2:#11161C; --line:#161B22; --line2:#232B35;
+          --fg:#E6EBF1; --dim:#8793A1; --faint:#5C6876;
+          --accent:#4CC9F0; --good:#3DDC97; --bad:#FF4D5E; --warn:#FFB547; --red:#FF4D5E;
+          --mono:"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+          --disp:"Space Grotesk", -apple-system, "SF Pro Display", sans-serif; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg);
-    font-family:-apple-system,"Helvetica Neue",Arial,sans-serif; }
-  header { position:sticky; top:0; z-index:5; background:rgba(11,16,32,.95);
-    backdrop-filter:blur(8px); padding:12px 24px; border-bottom:1px solid var(--line);
-    display:flex; align-items:center; gap:12px; }
-  header h1 { font-size:17px; margin:0; font-weight:800; flex:1; min-width:0;
-    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  #progress { font-size:13px; opacity:.85; white-space:nowrap; }
-  #lvl { font-size:12px; font-weight:700; white-space:nowrap; min-width:150px; }
-  #lvl.good { color:#3ddc84; } #lvl.warn { color:var(--warn); } #lvl.bad { color:var(--red); }
-  #meter { width:240px; height:32px; background:#0d1430; border:1px solid var(--line);
-    border-radius:8px; }
-  #micSel { max-width:170px; font:inherit; font-size:12px; background:#0d1430;
-    color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
-  .hbtn { font:inherit; font-size:13px; font-weight:700; border:1px solid var(--line);
-    border-radius:999px; padding:8px 14px; cursor:pointer; background:#0d1430; color:var(--fg);
-    white-space:nowrap; }
-  .hbtn:hover { border-color:var(--accent); }
-  .hbtn.warn { border-color:var(--warn); color:var(--warn); }
-  .hbtn.good { border-color:var(--good); color:var(--good); }
-  .hbtn.bad { border-color:var(--red); color:var(--red); }
-  main { max-width:880px; margin:0 auto; padding:24px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px;
-    margin-bottom:18px; cursor:pointer; }
-  .card.recorded { border-color:var(--good); }
-  .card.active { border-color:var(--bad); box-shadow:0 0 0 2px var(--bad); }
-  .card.sel { box-shadow:-5px 0 0 0 var(--accent); }   /* the card Tab will focus */
-  .card.needs { border-color:var(--red); border-width:2px; }   /* needs re-record (2026-11-25) */
-  .approve { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:700;
-    color:#c9d1f0; cursor:pointer; margin-left:6px; }
-  .approve input { width:16px; height:16px; cursor:pointer; }
-  .meta { font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--accent);
-    font-weight:700; margin-bottom:6px; display:flex; align-items:center; gap:8px;
-    flex-wrap:wrap; }
-  .meta .right { margin-left:auto; display:flex; align-items:center; gap:8px; }
-  .status.ok { color:var(--good); } .status.none { color:#7a85ad; }
-  .chip { display:inline-block; font-size:11px; font-weight:800; letter-spacing:.05em;
-    padding:2px 9px; border-radius:999px; background:#26305c; color:var(--warn);
-    text-transform:none; cursor:default; }
-  .chip.click { cursor:pointer; }
-  .chip.good { background:rgba(61,220,132,.14); color:var(--good); }
-  .chip.warn { background:rgba(255,209,102,.14); color:var(--warn); }
-  .chip.bad  { background:rgba(255,77,94,.16);  color:var(--red); }
-  .chip.dim  { background:#1a2244; color:#7a85ad; }
-  .device { font-size:13px; color:var(--warn); font-weight:700; margin-bottom:8px; }
-  .script { font-size:28px; line-height:1.45; font-weight:600; margin-bottom:14px; }
-  .sub { font-size:13px; opacity:.65; margin-bottom:14px; }
-  button { font:inherit; font-weight:700; border:0; border-radius:999px; padding:12px 22px;
-    cursor:pointer; background:var(--accent); color:#fff; }
-  button.rec { background:var(--bad); }
-  button.ghost { background:transparent; border:1px solid var(--line); color:var(--fg);
-    padding:10px 16px; font-size:14px; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:Inter, -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  #recEdge { position:fixed; inset:0; pointer-events:none; z-index:45; transition:box-shadow .25s; }
+  body.rec #recEdge { box-shadow: inset 0 0 0 2px rgba(255,77,94,.6), inset 0 70px 90px -70px rgba(255,77,94,.22); }
+
+  /* ---------- status bar ---------- */
+  header { position:sticky; top:0; z-index:5; background:var(--bar); height:76px; padding:0 24px;
+    border-bottom:1px solid var(--line); display:flex; align-items:center; gap:18px; }
+  .pill { display:inline-flex; align-items:center; gap:9px; flex:none; padding:7px 14px; border-radius:999px;
+    font:500 13px var(--mono); letter-spacing:.08em; text-transform:uppercase;
+    background:#0B2230; border:1px solid #2B6E86; color:#CDEFFA; }
+  .pill::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 10px var(--accent); }
+  .pill.rec { background:#2A0E13; border-color:var(--red); color:#FFD5D9; }
+  .pill.rec::before { background:var(--red); box-shadow:0 0 12px var(--red); animation:blink 1.2s infinite; }
+  .ttl { display:flex; flex-direction:column; min-width:0; flex:0 1 auto; }
+  header h1 { font:600 18px/1.2 var(--disp); margin:0; max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ttl small { font-size:12px; color:var(--dim); }
+  .meterbox { flex:1; min-width:260px; }
+  #meter { width:100%; height:32px; display:block; }
+  .micline { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin-top:2px; font-size:11px;
+    color:#7D8996; letter-spacing:.08em; text-transform:uppercase; }
+  #micSel { background:transparent; border:none; padding:0; font:12px Inter, -apple-system, sans-serif; color:#B7C1CC; max-width:240px; }
+  .light { display:flex; flex-direction:column; gap:2px; flex:none; min-width:170px; }
+  .light .k { font-size:10px; letter-spacing:.12em; color:#7D8996; text-transform:uppercase; }
+  .v { display:flex; align-items:center; gap:6px; font:500 13px var(--mono); color:var(--dim); white-space:nowrap; }
+  .v::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor; box-shadow:0 0 8px currentColor; flex:none; }
+  .v.good { color:var(--good); } .v.warn { color:var(--warn); } .v.bad { color:var(--red); }
+  .hbtn { display:inline-flex; align-items:center; gap:8px; font:500 13px Inter, -apple-system, sans-serif; min-height:40px;
+    border:1px solid var(--line2); border-radius:10px; padding:0 14px; cursor:pointer; background:var(--panel2); color:var(--fg); white-space:nowrap; }
+  .hbtn:hover { border-color:#2E3946; background:#18202A; }
+  .hbtn .dot { width:8px; height:8px; border-radius:50%; background:currentColor; box-shadow:0 0 8px currentColor; }
+  .hbtn.warn { border-color:#7A5A1E; color:var(--warn); }
+  .hbtn.good { border-color:#1E4D3A; color:var(--good); font-family:var(--mono); }
+  .hbtn.bad { border-color:#4A1C24; color:var(--red); font-family:var(--mono); }
+  #progressRow { display:flex; align-items:center; gap:16px; padding:12px 24px; border-bottom:1px solid #12161C; max-width:1180px; margin:0 auto; }
+  #pbar { flex:1; display:flex; gap:4px; height:6px; }
+  #pbar span { flex:1; border-radius:3px; background:#1F262F; }
+  #pbar .good { background:var(--good); } #pbar .warn { background:var(--warn); } #pbar .bad, #pbar .rec { background:var(--red); }
+  #progress { font:12px var(--mono); color:#B7C1CC; white-space:nowrap; }
+
+  /* ---------- card list ---------- */
+  main { max-width:1100px; margin:0 auto; padding:20px 24px; }
+  .card { position:relative; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px 20px 16px 30px;
+    margin-bottom:12px; cursor:pointer; transition:border-color .15s, background .15s; }
+  .card::before { content:""; position:absolute; left:12px; top:16px; bottom:16px; width:4px; border-radius:2px; background:#1F262F; }
+  .card.st-good::before { background:var(--good); box-shadow:0 0 10px var(--good); }
+  .card.st-warn::before { background:var(--warn); box-shadow:0 0 10px var(--warn); }
+  .card.st-bad::before, .card.st-rec::before { background:var(--red); box-shadow:0 0 10px var(--red); }
+  .card.needs, .card.st-bad { background:#150C10; border-color:#4A1C24; }
+  .card.active { border-color:var(--red); box-shadow:0 0 0 1px var(--red), 0 0 30px rgba(255,77,94,.18); }
+  .card.sel { border-color:#2B6E86; }
+  .meta { font-size:12px; margin-bottom:8px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .meta .right { margin-left:auto; font:12px var(--mono); color:#7D8996; }
+  .cid { font:12px var(--mono); color:#7D8996; }
+  .sl { font-weight:700; letter-spacing:.06em; text-transform:uppercase; font-size:11.5px; color:#7D8996; }
+  .sl.good { color:var(--good); } .sl.warn { color:var(--warn); } .sl.bad, .sl.rec { color:var(--red); }
+  .why { color:#9AA6B4; font-size:12.5px; }
+  .approve { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; color:#C9D2DC; cursor:pointer; }
+  .approve input { width:16px; height:16px; cursor:pointer; accent-color:var(--good); }
+  .status.ok { color:var(--good); } .status.none { color:#7D8996; }
+  .chip { display:inline-block; font-size:11px; font-weight:600; padding:2px 8px; border-radius:6px; background:#151B23;
+    color:var(--warn); cursor:default; }
+  .chip.click { cursor:pointer; text-decoration:underline dotted; }
+  .chip.good { color:var(--good); } .chip.warn { color:var(--warn); } .chip.bad { color:var(--red); background:#2A0E13; }
+  .chip.dim { color:#7D8996; }
+  .device { font-size:13px; color:var(--warn); font-weight:600; margin-bottom:6px; }
+  .script { font:500 24px/1.38 var(--disp); margin-bottom:12px; color:#F3F6F9; }
+  .sub { font-size:13px; color:var(--dim); margin-bottom:12px; }
+  button { font:600 14px Inter, -apple-system, sans-serif; border:1px solid #2B6E86; border-radius:10px; padding:0 16px; min-height:40px;
+    cursor:pointer; background:#0B2230; color:#CDEFFA; }
+  button:hover { box-shadow:0 0 16px rgba(76,201,240,.22); }
+  button.rec { background:#24090E; border-color:var(--red); color:#FFE3E6; box-shadow:0 0 18px rgba(255,77,94,.3); }
+  button.ghost { background:transparent; border:1px solid var(--line2); color:#C9D2DC; font-weight:500; }
+  button.ghost:hover { background:var(--panel2); box-shadow:none; }
   button:disabled { opacity:.45; cursor:default; }
-  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
-  audio { height:34px; }
-  #finish { position:sticky; bottom:0; background:linear-gradient(transparent,#0b1020 40%);
-    padding:24px; text-align:center; }
-  #finishBtn { background:var(--good); color:#06210f; font-size:18px; padding:16px 40px; }
-  #doneMsg { display:none; text-align:center; padding:48px 24px; font-size:22px; }
-  #doneStats { max-width:560px; margin:22px auto 0; text-align:left; font-size:15px;
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  audio { height:34px; filter:invert(.9) hue-rotate(180deg) saturate(.6); opacity:.85; border-radius:999px; }
+  #finish { position:sticky; bottom:0; background:linear-gradient(transparent, var(--bg) 40%); padding:24px; text-align:center; }
+  #finishBtn { background:#0D1F18; border-color:#1E4D3A; color:var(--good); font-size:16px; min-height:52px; padding:0 36px; }
+  #finishBtn:disabled { opacity:.4; }
+  #doneMsg { display:none; text-align:center; padding:48px 24px; font:600 22px var(--disp); }
+  #doneStats { max-width:560px; margin:22px auto 0; text-align:left; font:14px Inter, sans-serif;
     background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px 22px; }
-  #doneStats div { display:flex; justify-content:space-between; padding:4px 0; }
-  #doneStats b { color:var(--good); }
-  .hint { opacity:.7; font-size:14px; margin-top:6px; }
+  #doneStats div { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px solid var(--line); }
+  #doneStats b { color:var(--good); font-family:var(--mono); font-weight:500; }
+  .hint { color:#7D8996; font-size:12.5px; margin-top:10px; }
 
   /* ---------- Focus Mode ---------- */
-  #focus { position:fixed; inset:0; z-index:20; background:var(--bg); display:none;
-    flex-direction:column; }
+  #focus { position:fixed; inset:0; z-index:20; background:var(--bg); display:none; flex-direction:column; }
   #focus.on { display:flex; }
-  #fTop { display:flex; align-items:center; gap:12px; padding:14px 26px;
-    border-bottom:1px solid var(--line); font-size:13px; flex-wrap:wrap;
-    transition:opacity .3s; }
-  #fCount { font-weight:800; color:var(--accent); letter-spacing:.08em; }
-  #fSlide { opacity:.75; text-transform:uppercase; letter-spacing:.1em; font-size:12px;
-    font-weight:700; }
-  #fStatus { margin-left:auto; font-weight:700; white-space:nowrap; }
-  #fStatus.ok { color:var(--good); } #fStatus.none { color:#7a85ad; }
+  #fTop { display:flex; align-items:center; gap:14px; padding:14px 26px; font-size:13px; flex-wrap:wrap; transition:opacity .3s; }
+  #fCount { font:500 13px var(--mono); color:var(--accent); letter-spacing:.06em; }
+  #fSlide { color:#7D8996; font-size:12px; }
+  #fStatus { margin-left:auto; font:12px var(--mono); white-space:nowrap; }
+  #fStatus.ok { color:var(--good); } #fStatus.none { color:#7D8996; }
   #fBody { flex:1; overflow:hidden; position:relative; display:flex; }
   /* NOTE: no justify-content:center here — centering a scrollable flex column clips
      overflowing content at BOTH ends and makes the top unreachable (caught live on a
      long #40 card). #fInner's margin:auto centers short cards; long cards scroll. */
-  #fScroll { flex:1; overflow:auto; display:flex; flex-direction:column;
-    padding:24px 8vw; max-width:1100px; margin:0 auto; width:100%;
+  #fScroll { flex:1; overflow:auto; display:flex; flex-direction:column; padding:24px 8vw; max-width:1180px; margin:0 auto; width:100%;
     position:relative; z-index:2; }
   #fInner { margin:auto 0; width:100%; }
-  #bigWave { position:absolute; inset:0; z-index:1; opacity:0; transition:opacity .4s;
-    pointer-events:none; }
-  #focus.recording #bigWave { opacity:.33; }
-  #fDevice { color:var(--warn); font-weight:800; font-size:16px; margin-bottom:18px; }
-  #fText { font-size:clamp(30px, 3.4vw, 46px); line-height:1.5; font-weight:650; }
-  .say { color:#f2b84b; font-weight:700; font-size:.82em; white-space:nowrap; letter-spacing:.01em; }
-  #fNote { margin-top:22px; font-size:15px; opacity:.6; max-width:70ch; }
+  #bigWave { position:absolute; inset:0; z-index:1; opacity:0; transition:opacity .4s; pointer-events:none; }
+  #focus.recording #bigWave { opacity:.22; }
+  #fDevice { color:var(--warn); font-weight:600; font-size:15px; margin-bottom:18px; }
+  #fText { font:600 clamp(30px, 3.4vw, 50px)/1.32 var(--disp); letter-spacing:-.01em; color:#F7F9FB; }
+  .say { color:var(--warn); font-weight:600; font-size:.78em; white-space:nowrap; font-family:Inter, sans-serif; }
+  #fNote { margin-top:22px; font-size:15px; color:#9AA6B4; max-width:70ch; }
   #fAudio { margin-top:22px; }
-  #fBottom { display:flex; align-items:center; gap:16px; padding:13px 26px;
-    border-top:1px solid var(--line); font-size:13px; opacity:.85; flex-wrap:wrap;
-    transition:opacity .3s; }
-  #focus.recording #fBottom { opacity:.18; }
-  #fFinish { display:none; margin-left:auto; background:var(--good); color:#06210f;
-    border:0; border-radius:10px; font:inherit; font-weight:800; font-size:14px;
-    padding:9px 22px; cursor:pointer; }
+  #fMeterRow { display:flex; align-items:center; gap:18px; padding:10px 26px 0; }
+  #fMeter { flex:1; height:20px; display:block; }
+  #fLvl { flex:none; }
+  #fMeter { min-width:0; }
+  #fBottom { display:flex; align-items:center; gap:20px; padding:12px 26px 14px; margin-top:10px; border-top:1px solid #141920;
+    font-size:12px; color:#7D8996; flex-wrap:wrap; transition:opacity .3s; }
+  #focus.recording #fBottom { opacity:.25; }
+  #fFinish { display:none; margin-left:auto; background:#0D1F18; border-color:#1E4D3A; color:var(--good); }
   #fFinish.on { display:block; }
   #fFinish:disabled { opacity:.45; cursor:default; }
-  kbd { background:#0d1430; border:1px solid var(--line); border-bottom-width:2px;
-    border-radius:6px; padding:2px 7px; font-family:inherit; font-weight:700; font-size:12px; }
-  #focus.recording { box-shadow: inset 0 0 0 4px var(--bad); }
-  #onAir { display:none; align-items:center; gap:8px; color:var(--red); font-weight:900;
-    letter-spacing:.14em; font-size:13px; border:1px solid var(--red); border-radius:6px;
-    padding:3px 10px; background:rgba(255,77,94,.1); }
-  #focus.recording #onAir { display:flex; }
-  #recDot { display:none; align-items:center; gap:8px; color:var(--bad); font-weight:800; }
-  #recDot::before { content:""; width:11px; height:11px; border-radius:50%;
-    background:var(--bad); animation:blink 1s infinite; display:inline-block; }
+  kbd { background:#0E1217; border:1px solid #2A323D; border-radius:5px; padding:1px 6px; font:11px var(--mono); color:#9AA6B4; }
+  #focus.recording { box-shadow: inset 0 0 0 2px rgba(255,77,94,.6), inset 0 80px 120px -80px rgba(255,77,94,.22); }
+  #recDot { display:none; align-items:center; gap:9px; padding:6px 14px; border-radius:999px; background:#2A0E13; border:1px solid var(--red);
+    color:#FFD5D9; font:500 13px var(--mono); letter-spacing:.08em; }
+  #recDot::before { content:""; width:10px; height:10px; border-radius:50%; background:var(--red); box-shadow:0 0 12px var(--red);
+    animation:blink 1.2s infinite; display:inline-block; }
   #focus.recording #recDot { display:flex; }
-  #pace.over { color:var(--warn); font-weight:800; }
-  @keyframes blink { 50% { opacity:.25; } }
-  #countdown { position:fixed; inset:0; z-index:30; display:none; align-items:center;
-    justify-content:center; background:rgba(11,16,32,.82); }
+  #pace { color:#C99AA0; } #pace.over { color:var(--warn); font-weight:600; }
+  @keyframes blink { 50% { opacity:.3; } }
+  #countdown { position:fixed; inset:0; z-index:30; display:none; align-items:center; justify-content:center; background:rgba(7,9,12,.82); }
   #countdown.on { display:flex; }
-  #cdNum { font-size:26vh; font-weight:900; color:var(--good);
-    text-shadow:0 0 80px rgba(61,220,132,.35); }
+  #cdNum { font:700 26vh var(--disp); color:var(--accent); text-shadow:0 0 80px rgba(76,201,240,.4); }
   /* slide mini-preview */
-  #slidePrev { position:absolute; right:22px; bottom:20px; z-index:3; width:250px;
-    aspect-ratio:16/9; background:radial-gradient(120% 120% at 50% 30%, #101a3c 0%, #090d1c 70%);
-    border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow:hidden;
-    display:none; flex-direction:column; justify-content:center; text-align:center;
-    box-shadow:0 10px 30px rgba(0,0,0,.45); }
+  #slidePrev { position:absolute; right:22px; bottom:20px; z-index:3; width:250px; aspect-ratio:16/9;
+    background:radial-gradient(120% 120% at 50% 30%, #0F1A22 0%, #080B0F 70%); border:1px solid var(--line2); border-radius:10px;
+    padding:12px 14px; overflow:hidden; display:none; flex-direction:column; justify-content:center; text-align:center; box-shadow:0 10px 30px rgba(0,0,0,.5); }
   #slidePrev.on { display:flex; }
-  #spType { position:absolute; top:6px; right:9px; font-size:9px; letter-spacing:.1em;
-    text-transform:uppercase; color:#7a85ad; font-weight:800; }
-  #spKicker { font-size:9px; letter-spacing:.18em; text-transform:uppercase;
-    color:var(--good); font-weight:800; margin-bottom:6px; }
-  #spMain { font-size:14px; font-weight:800; line-height:1.25; }
-  #spMain .punch { font-size:22px; color:var(--good); font-weight:900; }
-  #spMain .quote { font-style:italic; font-weight:600; font-size:12px; }
-  #spMain ul { text-align:left; margin:0; padding-left:16px; font-size:11px; font-weight:600; }
+  #spType { position:absolute; top:6px; right:9px; font:9px var(--mono); letter-spacing:.1em; text-transform:uppercase; color:#7D8996; }
+  #spKicker { font-size:9px; letter-spacing:.18em; text-transform:uppercase; color:var(--good); font-weight:700; margin-bottom:6px; }
+  #spMain { font:600 14px/1.25 var(--disp); }
+  #spMain .punch { font-size:22px; color:var(--good); font-weight:700; }
+  #spMain .quote { font-style:italic; font-weight:500; font-size:12px; }
+  #spMain ul { text-align:left; margin:0; padding-left:16px; font-size:11px; font-weight:500; }
 
   /* ---------- modals ---------- */
-  .modalWrap { position:fixed; inset:0; z-index:40; display:none; align-items:center;
-    justify-content:center; background:rgba(6,9,20,.8); }
+  .modalWrap { position:fixed; inset:0; z-index:40; display:none; align-items:center; justify-content:center; background:rgba(0,0,0,.75); }
   .modalWrap.on { display:flex; }
-  .modalBox { background:var(--card); border:1px solid var(--accent); border-radius:16px;
-    width:min(860px, 92vw); max-height:84vh; overflow:auto; padding:22px; }
-  .modalBox h3 { margin:0 0 12px; font-size:14px; letter-spacing:.06em; color:var(--accent);
-    text-transform:uppercase; }
-  #editTa { width:100%; min-height:170px; font:inherit; font-size:19px; line-height:1.5;
-    background:#0d1430; color:var(--fg); border:1px solid var(--line); border-radius:10px;
-    padding:14px; resize:vertical; }
+  .modalBox { background:var(--card); border:1px solid var(--line2); border-radius:16px; width:min(860px, 92vw); max-height:84vh; overflow:auto;
+    padding:24px; box-shadow:0 30px 80px #000; }
+  .modalBox h3 { margin:0 0 14px; font:600 13px var(--mono); letter-spacing:.06em; color:var(--accent); text-transform:uppercase; }
+  #editTa { width:100%; min-height:170px; font:500 19px/1.5 var(--disp); background:#080B0F; color:var(--fg); border:1px solid var(--line2);
+    border-radius:10px; padding:14px; resize:vertical; }
   .modalBox .row { margin-top:14px; justify-content:flex-end; }
-  .mhint { margin-right:auto; font-size:12px; opacity:.6; }
+  .mhint { margin-right:auto; font-size:12px; color:#7D8996; }
   .diffText { font-size:17px; line-height:1.7; }
   .diffText del { color:var(--red); text-decoration:line-through; opacity:.85; }
   .diffText ins { color:var(--good); text-decoration:none; font-weight:700; }
-  .takeRow { display:flex; align-items:center; gap:12px; padding:10px 0;
-    border-bottom:1px solid var(--line); }
+  .takeRow { display:flex; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
   .takeRow:last-child { border-bottom:0; }
-  .takeRow .lbl { font-weight:800; width:90px; }
+  .takeRow .lbl { font:500 13px var(--mono); width:90px; }
 </style>
 </head>
 <body>
+<div id="recEdge"></div>
 <header>
-  <h1>🎙️ {{TITLE}}</h1>
-  <select id="micSel" title="Microphone"><option>mic…</option></select>
-  <canvas id="meter" width="480" height="64" title="Input level: green band is where your loud words should land; the white tick is your room-tone floor"></canvas>
-  <span id="lvl" title="Live voice level and how far your voice sits above the room (hum filtered, like the cleanup)">–</span>
-  <button class="hbtn" id="rtBtn" title="3-second room-tone / noise-floor check">🎚 Room tone</button>
-  <div id="progress">0 / 0</div>
+  <span id="state" class="pill">ready</span>
+  <div class="ttl"><h1>{{TITLE}}</h1><small>Video voiceover</small></div>
+  <div class="meterbox">
+    <canvas id="meter" width="1200" height="64" title="Input level: green segments are where your loud words should land; the white tick is the peak, the grey tick your room-tone floor"></canvas>
+    <label class="micline">Mic <select id="micSel"><option>mic…</option></select></label>
+  </div>
+  <div class="light"><span class="k">Live</span><span id="lvl" class="v" title="Live voice level and how far your voice sits above the room (hum filtered, like the cleanup)">–</span></div>
+  <button class="hbtn" id="rtBtn" title="3-second room-tone / noise-floor check">Room tone</button>
   <button class="hbtn" id="reloadBtn" title="Re-read script.json from disk">↻ Reload</button>
-  <button class="hbtn" id="viewBtn" title="Toggle Focus Mode (Tab)">⛶ Focus</button>
+  <button class="hbtn" id="viewBtn" title="Toggle Focus Mode (Tab)">Focus <kbd>Tab</kbd></button>
 </header>
+<div id="progressRow"><div id="pbar"></div><div id="progress">0 / 0</div></div>
 <main id="list"></main>
-<div id="finish"><button id="finishBtn">Finish session ✓</button>
-  <div class="hint">Record every segment (re-record any time — earlier takes are kept).
-    <b>Tab</b> = Focus Mode teleprompter · <b>Esc</b> stops a recording.</div></div>
-<div id="doneMsg">✅ Session saved — you can close this tab.<div id="doneStats"></div></div>
+<div id="finish"><button id="finishBtn">Finish session</button>
+  <div class="hint">Re-record any time; earlier takes are kept. <kbd>Tab</kbd> focus mode · <kbd>Esc</kbd> stops a recording.</div></div>
+<div id="doneMsg">Session saved. You can close this tab.<div id="doneStats"></div></div>
 
 <!-- Focus Mode -->
 <div id="focus">
@@ -189,7 +201,6 @@
     <span id="fCount"></span><span id="fSlide"></span>
     <span id="fEdited" class="chip" style="display:none">edited</span>
     <span id="fQc"></span><span id="fDrift"></span>
-    <span id="onAir">● ON AIR</span>
     <span id="recDot">REC <span id="recClock">0:00</span> <span id="pace"></span></span>
     <span id="fStatus"></span>
     <button class="hbtn" id="fExit" title="Back to the card list (Tab)">☰ List</button>
@@ -206,17 +217,18 @@
     </div>
     <div id="slidePrev"><span id="spType"></span><div id="spKicker"></div><div id="spMain"></div></div>
   </div>
+  <div id="fMeterRow"><canvas id="fMeter" width="2400" height="40"></canvas><span id="fLvl" class="v">–</span></div>
   <div id="fBottom">
     <span><kbd>Space</kbd> record / stop</span>
     <span><kbd>Enter</kbd> keep &amp; roll next</span>
-    <span><kbd>R</kbd> retake — works mid-record</span>
+    <span><kbd>R</kbd> retake, even mid-record</span>
     <span><kbd>P</kbd> play</span>
-    <span><kbd>C</kbd> tail of prev, then record</span>
+    <span><kbd>C</kbd> tail of previous, then record</span>
     <span><kbd>T</kbd> takes</span>
     <span><kbd>E</kbd> edit</span>
     <span><kbd>←</kbd><kbd>→</kbd> cards</span>
     <span><kbd>Tab</kbd> list</span>
-    <button id="fFinish" title="Write the session report and finish">Finish session ✓</button>
+    <button id="fFinish" title="Write the session report and finish">Finish session</button>
   </div>
 </div>
 <div id="countdown"><div id="cdNum">3</div></div>
@@ -348,32 +360,41 @@ function levelStats() {
   const speech = vo.length >= 4 ? 10 * Math.log10(vo.reduce((s, f) => s + 10 ** (f.db / 10), 0) / vo.length) : null;
   return { now, pkDb, db, room, speech, clip: now - lv.clipT < 2 };
 }
-function drawMeter() {
-  const c = $('meter'), g = c.getContext('2d'), W = c.width, H = c.height;
+function drawLed(c, st) {
+  const g = c.getContext('2d'), W = c.width, H = c.height;
   g.clearRect(0, 0, W, H);
+  const N = 60, gap = Math.max(2, W / 400), sw = (W - gap * (N - 1)) / N, segH = H * 0.55;
+  const x = d => Math.max(0, Math.min(1, (d - LV_MIN) / -LV_MIN)) * W;
+  if (!st) { g.fillStyle = '#161B22'; for (let i = 0; i < N; i++) g.fillRect(i * (sw + gap), 0, sw, segH); return; }
+  for (let i = 0; i < N; i++) {          // one segment per dB, lit up to the live peak
+    const db = LV_MIN + i + 1;
+    g.globalAlpha = db <= st.pkDb ? 1 : 0.13;
+    g.fillStyle = db > -1 ? '#FF4D5E' : db > -6 ? '#FFB547' : db > -18 ? '#3DDC97' : '#4CC9F0';
+    g.fillRect(i * (sw + gap), 0, sw, segH);
+  }
+  g.globalAlpha = 1;
+  g.fillStyle = lv.hold > -1 ? '#FF4D5E' : '#E6EBF1'; g.fillRect(x(lv.hold) - 2, 0, 4, segH);   // peak hold
+  if (st.room != null) { g.fillStyle = '#5C6876'; g.fillRect(x(st.room) - 1, 0, 3, segH); }
+  if (st.clip) { g.fillStyle = '#FF4D5E'; g.shadowColor = '#FF4D5E'; g.shadowBlur = 10; g.fillRect(W - sw, 0, sw, segH); g.shadowBlur = 0; }
+  g.fillStyle = '#5C6876'; g.font = `${Math.round(H * 0.3)}px "JetBrains Mono", ui-monospace, monospace`;
+  [-48, -36, -24, -12].forEach(d => g.fillText(String(d), x(d) - H * 0.4, H - 2));
+}
+function drawMeter() {
+  let st = null;
   if (rawAn && voiceAn) {
-    const st = levelStats(), x = d => Math.max(0, Math.min(1, (d - LV_MIN) / -LV_MIN)) * W;
-    g.fillStyle = '#15204a'; g.fillRect(x(-18), 0, x(-6) - x(-18), H);          // target band
-    const bar = Math.max(st.pkDb, LV_MIN);
-    g.fillStyle = st.pkDb > -1 ? '#ff4d5e' : st.pkDb > -6 ? '#ffd166' : '#3ddc84';
-    g.fillRect(0, H * 0.3, x(bar), H * 0.4);
-    g.fillStyle = '#e8ecff'; g.fillRect(x(lv.hold) - 2, H * 0.15, 4, H * 0.7);     // peak hold
-    if (st.room != null) { g.fillStyle = '#ffffffaa'; g.fillRect(x(st.room) - 1, 0, 3, H); }
-    if (st.clip) { g.fillStyle = '#ff4d5e'; g.fillRect(W - 14, 0, 14, H); }
-    g.fillStyle = '#7f8bb3'; g.font = '16px sans-serif';
-    [-48, -36, -24, -12].forEach(d => g.fillText(String(d), x(d) - 12, H - 2));
-    const el = $('lvl');
-    if (st.clip) { el.textContent = 'CLIP: gain down a touch'; el.className = 'bad'; }
-    else if (st.speech == null) { el.textContent = st.room == null ? 'run a room-tone check' : 'listening…'; el.className = ''; }
+    st = levelStats();
+    let txt, cls;
+    if (st.clip) { txt = 'clipping: gain down a touch'; cls = 'bad'; }
+    else if (st.speech == null) { txt = st.room == null ? 'run a room-tone check' : 'listening'; cls = ''; }
     else {
       const above = st.room != null ? st.speech - st.room : null;
-      el.textContent = `voice ${st.speech.toFixed(0)} dB` + (above != null ? ` · ${above.toFixed(0)} dB above room` : '');
-      el.className = above != null && above < 20 ? 'bad' : above != null && above < 28 ? 'warn' : 'good';
+      txt = `voice ${st.speech.toFixed(0)} dB` + (above != null ? ` · ${above.toFixed(0)} above room` : '');
+      cls = above != null && above < 20 ? 'bad' : above != null && above < 28 ? 'warn' : 'good';
     }
-  } else {
-    g.strokeStyle = '#20284a'; g.beginPath();
-    g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
+    [$('lvl'), $('fLvl')].forEach(el => { el.textContent = txt; el.className = 'v ' + cls; });
   }
+  drawLed($('meter'), st);
+  if (view === 'focus') drawLed($('fMeter'), st);
   drawBigWave();
   meterRAF = requestAnimationFrame(drawMeter);
 }
@@ -387,7 +408,7 @@ function drawBigWave() {
   if (!analyser || activeId === null) return;
   const buf = new Uint8Array(analyser.frequencyBinCount);
   analyser.getByteTimeDomainData(buf);
-  g.strokeStyle = 'rgba(255,122,89,.9)'; g.lineWidth = 3; g.beginPath();
+  g.strokeStyle = 'rgba(255,77,94,.85)'; g.lineWidth = 3; g.beginPath();
   for (let i = 0; i < buf.length; i++) {
     const x = i / buf.length * c.width;
     const y = c.height / 2 + ((buf[i] - 128) / 128) * c.height * 0.42;
@@ -456,32 +477,51 @@ function sayHtml(s) {
   return h;
 }
 
+/* One plain status per card: a coloured strip plus a short reason. The reason comes
+   from the same sources the chips used (re-record marks, audio QC, approval). */
+function cardStatus(s) {
+  const q = s.qc || null;
+  const tip = q ? `voice ${q.speech_db ?? '?'} dB · peak ${q.peak_db} dB · ${q.above_room_db ?? '?'} dB above room · room after cleanup ${q.clean_floor_db ?? '?'} dB · ${q.dur_s}s` : '';
+  if (activeId === s.id) return { cls: 'rec', label: 'Recording', why: '', tip };
+  if (savingId === s.id) return { cls: 'rec', label: 'Saving', why: '', tip };
+  if (!s.recorded) return { cls: 'none', label: 'Not recorded', why: '', tip };
+  const takes = s.takes > 1 ? ` · take ${s.takes}` : '';
+  if (needsMic(s)) return { cls: 'bad', label: 'Needs a retake', why: (s.needs || [])[0] + takes, tip: (s.needs || []).join(' · ') };
+  if (q && q.level === 'bad') return { cls: 'bad', label: 'Check audio', why: (q.notes || [])[0] || '', tip };
+  if (s.approved) return { cls: 'good', label: 'Approved by you', why: takes.replace(' · ', ''), tip };
+  if (q && q.level === 'warn') return { cls: 'warn', label: 'Recorded', why: ((q.notes || [])[0] || '') + takes, tip };
+  return { cls: 'good', label: 'Recorded', why: (q ? 'clean audio' : '') + takes, tip };
+}
+function statusHtml(s) {
+  const c = cardStatus(s);
+  return `<span class="sl ${c.cls}" title="${escHtml(c.tip)}">${c.label}</span>${c.why ? `<span class="why" title="${escHtml(c.tip)}">${escHtml(c.why)}</span>` : ''}`;
+}
+
 /* ---------------- list view ---------------- */
 function render() {
   const list = $('list');
   list.innerHTML = '';
   segs.forEach((s, i) => {
     const card = document.createElement('div');
-    card.className = 'card' + (s.recorded ? ' recorded' : '') + (needsMic(s) ? ' needs' : '')
+    card.className = 'card st-' + cardStatus(s).cls + (s.recorded ? ' recorded' : '') + (needsMic(s) ? ' needs' : '')
       + (activeId === s.id ? ' active' : '')
       + (focusEntered && i === fIdx ? ' sel' : '');
     card.id = 'seg' + s.id;
     const beat = s.beat ? ` · ${s.beat}` : '';
     const takes = s.takes > 1 ? ` · take ${s.takes}` : '';
     const isSaving = savingId === s.id;
-    const label = isSaving ? 'Saving…' : (activeId === s.id ? '■ Stop' : (s.recorded ? 'Re-record' : 'Record'));
+    const label = isSaving ? 'Saving…' : (activeId === s.id ? 'Stop' : (s.recorded ? 'Re-record' : 'Record'));
     const locked = isSaving;   // only the card mid-save is locked; others stay recordable
     card.innerHTML =
-      `<div class="meta"><span>Card ${s.id + 1} · ${s.slide}${beat}</span>
-        ${s.edited ? '<span class="chip">edited</span>' : ''}
-        ${qcChip(s)} ${driftChip(s)} ${needChip(s)} ${approveBox(s)}
-        <span class="right"><span class="status ${s.recorded ? 'ok' : 'none'}">${s.recorded ? '✓ recorded' + takes : '~' + readTime(s.text) + 's'}</span></span></div>
-       ${s.device ? `<div class="device">⚡ ${s.device}</div>` : ''}
+      `<div class="meta"><span class="cid">${String(s.id + 1).padStart(2, '0')}</span> ${statusHtml(s)}
+        ${s.edited ? '<span class="chip">edited</span>' : ''} ${driftChip(s)} ${approveBox(s)}
+        <span class="right">${s.slide}${beat} · ${s.recorded ? '' : '~'}${readTime(s.text)}s</span></div>
+       ${s.device ? `<div class="device">${s.device}</div>` : ''}
        <div class="script">${sayHtml(s)}</div>
        ${s.note ? `<div class="sub">${s.note}</div>` : ''}
        <div class="row">
-         <button data-rec="${s.id}" ${locked ? 'disabled' : ''}>${label}</button>
-         <button class="ghost" data-edit="${s.id}" title="Edit this line (writes back to the script)">✎ Edit</button>
+         <button data-rec="${s.id}" class="${activeId === s.id ? 'rec' : s.recorded ? 'ghost' : ''}" ${locked ? 'disabled' : ''}>${label}</button>
+         <button class="ghost" data-edit="${s.id}" title="Edit this line (writes back to the script)">Edit text</button>
          ${s.takes > 1 ? `<button class="ghost" data-takes="${s.id}">Takes (${s.takes})</button>` : ''}
          ${s.recorded && activeId !== s.id && !isSaving ? `<audio controls src="/clip?seg=${s.id}&t=${s.takes || 0}"></audio>` : ''}
        </div>`;
@@ -517,9 +557,14 @@ function wireCommon(root) {
 
 function progress() {
   const n = segs.filter(s => s.recorded).length;
+  $('pbar').innerHTML = segs.map(s => `<span class="${cardStatus(s).cls}"></span>`).join('');
+  const need = segs.filter(s => needsMic(s) || (s.qc && s.qc.level === 'bad')).length;
+  const pill = $('state'), busy = activeId !== null;
+  pill.textContent = busy ? 'recording' : 'ready'; pill.className = 'pill' + (busy ? ' rec' : '');
+  document.body.classList.toggle('rec', busy);
   const total = segs.reduce((a, s) => a + readTime(s.text), 0);
   $('progress').textContent =
-    `${n} / ${segs.length} · ~${Math.floor(total / 60)}m${String(total % 60).padStart(2, '0')}s read`;
+    `${n} of ${segs.length} recorded` + (need ? ` · ${need} need${need === 1 ? 's' : ''} a retake` : '') + ` · ~${Math.floor(total / 60)}m${String(total % 60).padStart(2, '0')}s read`;
   $('finishBtn').disabled = n < segs.length;
 }
 
@@ -528,7 +573,7 @@ function setView(v) {
   if (activeId !== null || cdTimer) return;
   view = v;
   $('focus').classList.toggle('on', v === 'focus');
-  $('viewBtn').textContent = v === 'focus' ? '☰ List' : '⛶ Focus';
+  $('viewBtn').innerHTML = v === 'focus' ? 'List <kbd>Tab</kbd>' : 'Focus <kbd>Tab</kbd>';
   if (v === 'focus') {
     if (!focusEntered) {
       // a re-record session opens on the first card that needs the mic (2026-11-25)
@@ -549,15 +594,14 @@ function focusRender() {
   $('fCount').textContent = `CARD ${fIdx + 1} / ${segs.length}`;
   $('fSlide').textContent = s.slide + (s.beat ? ` · ${s.beat}` : '');
   $('fEdited').style.display = s.edited ? '' : 'none';
-  $('fQc').innerHTML = qcChip(s);
-  $('fDrift').innerHTML = `${driftChip(s)} ${needChip(s)} ${approveBox(s)}`;
+  $('fQc').innerHTML = activeId === s.id ? '' : statusHtml(s);
+  $('fDrift').innerHTML = `${driftChip(s)} ${approveBox(s)}`;
   wireCommon($('fTop'));
   const st = $('fStatus');
   if (savingId === s.id) { st.textContent = 'Saving…'; st.className = ''; }
   else if (activeId === s.id) { st.textContent = ''; st.className = ''; }
-  else if (s.recorded) { st.textContent = '✓ recorded' + (s.takes > 1 ? ` · take ${s.takes}` : ''); st.className = 'ok'; }
-  else { st.textContent = `not recorded · ~${readTime(s.text)}s`; st.className = 'none'; }
-  $('fDevice').textContent = s.device ? `⚡ ${s.device}` : '';
+  else { st.textContent = `card says ~${readTime(s.text)}s`; st.className = 'none'; }
+  $('fDevice').textContent = s.device || '';
   const ft = $('fText');
   ft.innerHTML = sayHtml(s);
   // teleprompter sizing: shrink long cards so they (mostly) fit without scrolling
@@ -578,7 +622,7 @@ function focusRender() {
   fin.disabled = done < segs.length;
   fin.textContent = done < segs.length
     ? `Finish (${segs.length - done} card${segs.length - done === 1 ? '' : 's'} left)`
-    : 'Finish session ✓';
+    : 'Finish session';
   renderSlidePrev(s);
 }
 
@@ -668,7 +712,7 @@ async function startRec(id) {
   rec.onstop = async () => {
     const blob = new Blob(chunks, { type: 'audio/webm' });
     activeId = null; savingId = id;
-    $('focus').classList.remove('recording');
+    $('focus').classList.remove('recording'); document.body.classList.remove('rec');
     if (recTick) { clearInterval(recTick); recTick = null; $('pace').textContent = ''; }
     // Enter-mid-record: advance IMMEDIATELY (the save runs in the background).
     // Waiting for the save created a ~1s dead window where the operator's next
@@ -717,6 +761,7 @@ async function startRec(id) {
   rec.start();
   const s = segs.find(x => x.id === id);
   if (view === 'focus') { $('focus').classList.add('recording'); recClockStart(readTime(s ? s.text : '')); }
+  document.body.classList.add('rec');
   render(); if (view === 'focus') focusRender();
   const el = $('seg' + id);
   if (el && view === 'list') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -750,7 +795,7 @@ async function roomTone() {
   if (rtBusy || activeId !== null) return;
   rtBusy = true;
   const btn = $('rtBtn');
-  btn.textContent = '🎚 quiet please…'; btn.className = 'hbtn';
+  btn.textContent = 'Quiet please…'; btn.className = 'hbtn';
   try {
     await ensureMic();
     const rt = new MediaRecorder(stream, { mimeType: 'audio/webm' });
@@ -768,9 +813,9 @@ async function roomTone() {
 }
 function rtBadge() {
   const btn = $('rtBtn'), rt = session.roomtone;
-  if (!rt) { btn.textContent = '🎚 Room tone'; btn.className = 'hbtn warn'; btn.title = 'Run a 3s noise-floor check before recording'; return; }
+  if (!rt) { btn.textContent = 'Room tone'; btn.className = 'hbtn warn'; btn.title = 'Run a 3s noise-floor check before recording'; return; }
   btn.className = 'hbtn ' + (rt.level === 'good' ? 'good' : rt.level === 'warn' ? 'warn' : 'bad');
-  btn.textContent = rt.level === 'good' ? '🎚 room ✓' : (rt.level === 'warn' ? '🎚 room ⚠' : '🎚 room ⛔');
+  btn.innerHTML = `<i class="dot"></i>room ${rt.floor_db != null ? Math.round(rt.floor_db) : ''}`;
   btn.title = (rt.notes || []).join(' · ') + ' — click to re-check';
 }
 
@@ -941,7 +986,7 @@ $('takesClose').addEventListener('click', () => $('takesWrap').classList.remove(
 async function finishSession() {
   const j = await fetch('/done', { method: 'POST' }).then(r => r.json()).catch(() => ({}));
   setView('list');
-  document.querySelector('main').style.display = 'none';
+  document.querySelector('main').style.display = 'none'; $('progressRow').style.display = 'none';
   $('finish').style.display = 'none';
   $('doneMsg').style.display = 'block';
   const rep = j.report;
