@@ -1,0 +1,982 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{TITLE}} · Audiobook booth</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  /* Studio HUD: graphite ground, one colour per state.
+     cyan = ready/armed, red = recording, green = good, amber = attention */
+  :root {
+    --bg:#07090C; --bar:#0A0D11; --panel:#0C1015; --panel2:#11161C; --line:#161B22; --line2:#232B35;
+    --ink:#E6EBF1; --dim:#8793A1; --faint:#5C6876;
+    --acc:#4CC9F0; --rec:#FF4D5E; --ok:#3DDC97; --warn:#FFB547;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    --disp: "Space Grotesk", -apple-system, "SF Pro Display", sans-serif;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 Inter, -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; }
+  button { display:inline-flex; align-items:center; gap:8px; min-height:44px; background:var(--panel2); color:var(--ink); border:1px solid var(--line2);
+           border-radius:10px; padding:0 16px; font:500 14px Inter, -apple-system, sans-serif; cursor:pointer; transition:background .15s, border-color .15s, box-shadow .15s; }
+  button:hover { background:#18202A; border-color:#2E3946; } button:disabled { opacity:.4; cursor:default; }
+  button.primary { background:#0B2230; border-color:#2B6E86; color:#CDEFFA; font-weight:600; }
+  button.primary:hover { background:#0E2C3E; box-shadow:0 0 18px rgba(76,201,240,.25); }
+  button.good { background:#0D1F18; border-color:#1E4D3A; color:var(--ok); font-weight:600; }
+  button.recording { background:#24090E; border-color:var(--rec); color:#FFE3E6; box-shadow:0 0 24px rgba(255,77,94,.35); }
+  button.danger { background:transparent; border-color:#4A1C24; color:#FF8A95; }
+  button kbd { margin-left:2px; }
+  select { background:var(--panel2); color:var(--ink); border:1px solid var(--line2); border-radius:8px; padding:7px 10px; font:13px Inter, -apple-system, sans-serif; max-width:220px; }
+  kbd { background:#0E1217; border:1px solid #2A323D; border-radius:5px; padding:1px 6px; font:11px var(--mono); color:#9AA6B4; }
+  .hidden { display:none !important; }
+  .good { color:var(--ok) !important; } .warn { color:var(--warn) !important; } .bad { color:var(--rec) !important; }
+
+  /* recording: the whole screen gets a red edge */
+  #recEdge { position:fixed; inset:0; pointer-events:none; z-index:40; transition:box-shadow .25s; }
+  body.rec #recEdge { box-shadow: inset 0 0 0 2px rgba(255,77,94,.6), inset 0 70px 90px -70px rgba(255,77,94,.22); }
+
+  /* ---------- status bar ---------- */
+  header { position:sticky; top:0; z-index:10; background:var(--bar); border-bottom:1px solid var(--line); }
+  .bar { display:flex; align-items:center; gap:20px; padding:0 24px; height:76px; }
+  #mode { display:inline-flex; align-items:center; gap:9px; flex:none; padding:7px 14px; border-radius:999px; font:500 13px var(--mono); letter-spacing:.08em; text-transform:uppercase;
+          background:#0B2230; border:1px solid #2B6E86; color:#CDEFFA; }
+  #mode::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--acc); box-shadow:0 0 10px var(--acc); }
+  #mode.rec { background:#2A0E13; border-color:var(--rec); color:#FFD5D9; } #mode.rec::before { background:var(--rec); box-shadow:0 0 12px var(--rec); animation:pulse 1.2s infinite; }
+  #mode.cut { background:#2A2010; border-color:#7A5A1E; color:#FFE2B0; } #mode.cut::before { background:var(--warn); box-shadow:0 0 10px var(--warn); }
+  @keyframes pulse { 50% { opacity:.35; } }
+  .ttl { display:flex; flex-direction:column; min-width:0; flex:0 1 auto; }
+  .ttl h1 { margin:0; font:600 18px/1.2 var(--disp); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:260px; }
+  .ttl small { font-size:12px; color:var(--dim); }
+  #homeBtn { min-height:40px; width:40px; padding:0; justify-content:center; font-size:18px; flex:none; }
+  .micline { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin-top:2px; font-size:11px; color:#7D8996; letter-spacing:.08em; text-transform:uppercase; }
+  .micline select { background:transparent; border:none; padding:0; font-size:12px; color:#B7C1CC; max-width:260px; text-transform:none; letter-spacing:0; }
+  .meterbox { flex:1; min-width:300px; }
+  #meter { width:100%; height:34px; display:block; }
+  .lights { display:flex; gap:16px; flex:none; }
+  .light { display:flex; flex-direction:column; gap:2px; min-width:58px; }
+  .light .k { font-size:10px; letter-spacing:.12em; color:#7D8996; text-transform:uppercase; }
+  .light .v { display:flex; align-items:center; gap:6px; font:500 14px var(--mono); color:var(--dim); white-space:nowrap; }
+  .light .v::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor; box-shadow:0 0 8px currentColor; flex:none; }
+  #tLive { font-family:Inter, -apple-system, sans-serif; font-weight:600; }
+  #clock { font:500 30px/1 var(--mono); letter-spacing:-.02em; flex:none; }
+  #clock small { font-size:12px; color:var(--dim); margin-left:6px; }
+  #msg { padding:0 24px; font-size:13px; color:var(--warn); min-height:0; }
+  #msg:not(:empty) { padding:8px 24px; border-top:1px solid var(--line); }
+
+  /* ---------- home ---------- */
+  main { max-width:1200px; margin:0 auto; padding:26px 24px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin-bottom:18px; }
+  .card h2 { margin:0 0 6px; font:600 16px var(--disp); }
+  .muted { color:var(--dim); }
+  .setup { display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  .setup .muted { flex:1 1 420px; font-size:13.5px; }
+  table { width:100%; border-collapse:collapse; }
+  td, th { padding:12px 12px; border-bottom:1px solid var(--line); text-align:left; font-size:14.5px; }
+  th { color:#7D8996; font-weight:500; font-size:11px; text-transform:uppercase; letter-spacing:.12em; }
+  td.n { font-family:var(--mono); font-size:13px; color:#B7C1CC; }
+  tr.sec { cursor:pointer; } tr.sec:hover td { background:#0F141A; }
+  td.id { font:500 13px var(--mono); color:var(--acc); }
+  .st { display:inline-flex; align-items:center; gap:7px; font-size:12px; font-weight:600; letter-spacing:.04em; color:#7D8996; white-space:nowrap; }
+  .st::before { content:""; width:8px; height:8px; border-radius:50%; background:#2A323D; }
+  .st.recording { color:var(--rec); } .st.recording::before { background:var(--rec); box-shadow:0 0 8px var(--rec); }
+  .st.ready { color:var(--warn); } .st.ready::before { background:var(--warn); box-shadow:0 0 8px var(--warn); }
+  .st.recorded, .st.reviewed, .st.approved, .st.mastered { color:var(--ok); }
+  .st.recorded::before, .st.reviewed::before, .st.approved::before, .st.mastered::before { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#2A323D; vertical-align:middle; }
+  .dot.good { background:var(--ok); box-shadow:0 0 8px var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--rec); }
+  .rtline { font:13px var(--mono); }
+
+  /* ---------- reading page ---------- */
+  #section { max-width:1040px; }
+  #page { font-family: "Iowan Old Style", Georgia, serif; font-size:32px; line-height:1.58; padding-bottom:52vh; }
+  .passage { position:relative; padding:14px 24px 14px 96px; margin:6px 0; border-radius:12px; opacity:.32; cursor:pointer; transition:opacity .2s, background .2s; }
+  .passage > p, .passage > ul, .passage > blockquote { scroll-margin-top: 22vh; }
+  .passage .blk { box-shadow: -16px 0 0 -12px var(--acc); }
+  .passage { scroll-margin-top: 22vh; }
+  .passage.cur { opacity:1; background:#0C1117; box-shadow: inset 3px 0 0 var(--acc), 0 0 0 1px #12202A; }
+  .pid { position:absolute; left:18px; top:24px; font:500 12px/1 var(--mono); color:var(--faint); letter-spacing:.04em; }
+  .passage.cur .pid { color:var(--acc); }
+  .passage .resume { position:absolute; left:14px; bottom:14px; font:600 11px Inter, sans-serif; color:#06140c; background:var(--warn); border-radius:5px; padding:2px 7px; }
+  .passage p { margin:0 0 .65em; } .passage ul { margin:0 0 .65em; padding-left:1.1em; }
+  .passage blockquote { margin:0 0 .65em .8em; font-style:italic; color:#C9D2DC; }
+  .note { font:13px/1.4 Inter, -apple-system, sans-serif; color:var(--warn); margin-bottom:.6em; background:#21190B; display:inline-block; padding:4px 10px; border-radius:6px; }
+  #modal { position:fixed; inset:0; background:#000b; display:flex; align-items:center; justify-content:center; z-index:50; }
+  #modal.hidden { display:none; }
+  #modal .box { background:var(--panel); border:1px solid var(--line2); border-radius:16px; padding:28px 32px; max-width:560px; box-shadow:0 30px 80px #000; }
+  #modal h3 { margin:0 0 10px; font:600 21px var(--disp); } #modal p { color:#C9D2DC; line-height:1.5; }
+  #modal .mbtns { display:flex; gap:12px; justify-content:flex-end; margin-top:18px; }
+
+  /* ---------- dock ---------- */
+  #dock { position:fixed; left:0; right:0; bottom:0; z-index:9; background:rgba(10,13,17,.96); backdrop-filter:blur(8px); border-top:1px solid var(--line); padding:12px 24px 14px; }
+  #report { display:flex; align-items:center; gap:14px; flex-wrap:wrap; min-height:28px; font-size:13px; color:#B7C1CC; }
+  #report .verdict { display:inline-flex; align-items:center; gap:7px; padding:4px 10px; border-radius:6px; font-weight:600; background:#11161C; color:var(--dim); }
+  #report .verdict::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; }
+  #report .verdict.good { background:#0F2A20; } #report .verdict.warn { background:#2A2010; } #report .verdict.bad { background:#2A0E13; }
+  #report .nums { font:12px var(--mono); color:var(--dim); }
+  #report .nums b { font-weight:500; color:#C9D2DC; }
+  #report .notes { flex-basis:100%; font-size:12.5px; color:#9AA6B4; }
+  #report .sec { margin-left:auto; font-size:12px; color:#7D8996; }
+  .wavebox { margin-top:10px; border-radius:10px; background:#0D1116; border:1px solid var(--line); overflow:hidden; }
+  #wave { width:100%; height:96px; display:block; cursor:text; }
+  #overview { width:100%; height:20px; display:block; cursor:pointer; border-top:1px solid var(--line); }
+  .controls { display:flex; gap:10px; margin-top:12px; align-items:center; }
+  .controls .mid { flex:1; display:flex; justify-content:center; }
+  .jumps { display:inline-flex; border:1px solid var(--line2); border-radius:10px; overflow:hidden; }
+  .jumps button { min-height:44px; min-width:42px; padding:0 10px; border:0; border-radius:0; justify-content:center; font:500 14px var(--mono); }
+  .jumps button + button { border-left:1px solid var(--line2); }
+  .jumps button.ch { color:var(--acc); font-size:22px; }
+  #recBtn { min-height:56px; padding:0 26px 0 12px; border-radius:999px; font-size:15px; font-weight:600; }
+  #recBtn .knob { width:34px; height:34px; border-radius:50%; background:var(--acc); display:inline-flex; align-items:center; justify-content:center; }
+  #recBtn .knob i { width:12px; height:12px; border-radius:50%; background:#0B2230; }
+  #recBtn.recording .knob { background:var(--rec); } #recBtn.recording .knob i { border-radius:2px; background:#24090E; }
+  .more { position:relative; }
+  #moreBtn { width:44px; padding:0; justify-content:center; font-size:18px; }
+  #moreMenu { position:absolute; right:0; bottom:54px; background:var(--panel); border:1px solid var(--line2); border-radius:12px; padding:6px; min-width:240px; box-shadow:0 20px 50px #000; }
+  #moreMenu button { width:100%; justify-content:flex-start; border-color:transparent; background:transparent; }
+  #moreMenu button:hover { background:var(--panel2); }
+  #chunk { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px; padding:10px 14px; border-radius:10px;
+           background:#0B1A22; border:1px solid #1D4A5E; font-size:14px; color:#CDEFFA; }
+  #chunk.cut { background:#21190B; border-color:#5E4718; color:#FFE2B0; }
+  #chunk .q { font-family:"Iowan Old Style", Georgia, serif; font-size:19px; color:#F3F6F9; }
+  #chunk .tip { font-size:12.5px; color:#9AA6B4; }
+  #chunk button { min-height:36px; padding:0 12px; font-size:13px; }
+  #chunk .x { margin-left:auto; }
+  #help { color:#7D8996; font-size:12px; margin-top:10px; text-align:center; }
+</style>
+</head>
+<body>
+<div id="recEdge"></div>
+<header>
+  <div class="bar">
+    <button id="homeBtn" class="hidden" aria-label="All sections" title="All sections">←</button>
+    <span id="mode">ready</span>
+    <div class="ttl"><h1 id="ttl">{{TITLE}}</h1><small id="sub">Audiobook booth</small></div>
+    <div class="meterbox"><canvas id="meter" width="1600" height="76"></canvas>
+      <label class="micline">Mic <select id="mic"></select></label></div>
+    <div class="lights">
+      <div class="light" title="Voice level: aim −30 to −20 dB"><span class="k">Level</span><span class="v" id="tVoice">–</span></div>
+      <div class="light" title="Loudest peak in the last 2 s: keep under −3 dB"><span class="k">Peak</span><span class="v" id="tPeak">–</span></div>
+      <div class="light" title="Voice above the room: 28 dB or more passes ACX"><span class="k">Room gap</span><span class="v" id="tSnr">–</span></div>
+      <div class="light" id="tLiveBox"><span class="k">Live check</span><span class="v" id="tLive">–</span><span class="hidden" id="tLiveS"></span></div>
+    </div>
+    <div id="clock">0:00<small id="clockLbl">kept</small></div>
+  </div>
+  <div id="msg"></div>
+</header>
+
+<main id="home">
+  <div class="card">
+    <h2>Before you read</h2>
+    <div class="setup">
+      <div class="muted">Set the gain so loud words peak around −10 to −6, then run the room-tone check. Run it again whenever you change the gain or move the mic. Readouts ignore hum and rumble below 90 Hz, because mastering removes them.</div>
+      <button id="rtBtn" class="primary">Room-tone check · 10 s of silence</button>
+    </div>
+    <div style="margin-top:10px"><span id="rtOut" class="rtline"></span></div>
+  </div>
+  <div class="card" style="padding:6px 8px">
+    <table><thead><tr><th>Section</th><th>Title</th><th>Words</th><th>Est.</th><th>Recorded</th><th>Audio</th><th>State</th></tr></thead><tbody id="secs"></tbody></table>
+  </div>
+  <button id="finishSession" class="danger">Finish session · close the booth</button>
+</main>
+
+<main id="section" class="hidden"><div id="page"></div></main>
+
+<div id="dock" class="hidden">
+  <div id="chunk" class="hidden"></div>
+  <div id="report"><span class="verdict">No take yet</span></div>
+  <div class="wavebox">
+    <canvas id="wave" width="2400" height="192"></canvas>
+    <canvas id="overview" width="2400" height="40" title="Whole section. The bright window is what the waveform above shows; click to put the cursor there."></canvas>
+  </div>
+  <div class="controls">
+    <button id="flubBtn">Flub <kbd>F</kbd></button>
+    <button id="playBtn">Play last 8 s <kbd>Space</kbd></button>
+    <div class="jumps" role="group" aria-label="Jump">
+      <button id="jChB" class="ch" title="Back to the previous chunk start (Shift+←)">⇤</button>
+      <button id="jPB" title="Back to the previous pause (←)">‹</button>
+      <button id="jPF" title="On to the next pause (→)">›</button>
+      <button id="jChF" class="ch" title="On to the next chunk start (Shift+→)">⇥</button>
+    </div>
+    <div class="mid"><button id="recBtn" class="primary"><span class="knob"><i></i></span><span id="recLbl">Record</span> <kbd>R</kbd></button></div>
+    <button id="undoBtn">Undo <kbd>U</kbd></button>
+    <button id="redoBtn" disabled>Redo <kbd>⇧U</kbd></button>
+    <button id="doneBtn">Mark section done</button>
+    <div class="more">
+      <button id="moreBtn" aria-label="More actions" aria-haspopup="true">⋯</button>
+      <div id="moreMenu" class="hidden"><button id="restartBtn">⟲ Start over from the top</button></div>
+    </div>
+  </div>
+  <div id="help"></div>
+</div>
+
+<div id="modal" class="hidden"><div class="box">
+  <h3 id="mTitle"></h3><p id="mBody"></p>
+  <div class="mbtns"><button id="mKeep" class="primary">Keep it · Esc</button><button id="mGo" class="danger"></button></div>
+</div></div>
+<script>
+const $ = id => document.getElementById(id);
+const SR = 48000;
+let ctx, stream, node, meterNode, mode = 'idle', sec = null, curP = 0, seg = null, roomFloor = null;
+let pending = [], chain = Promise.resolve(), cands = [], ci = 0, tlDur = 0;
+let player = null, liveSecs = 0, rtCap = null;
+let frames = [];                  // live: {t, db, pk} per ~85 ms block, last few seconds
+let peakHold = { db:-120, t:0 };
+let aln = { starts:{}, words:[], pending:0 }, headT = null, alnTimer = null, chunkI = null;
+let viewEnd = null, playTok = 0, playAt = null, srcs = [], waveBusy = false, curBar = null, markRects = [], wheelT = null;
+let ov = { dur:-1, peaks:[] };   // overview peaks, refetched after every edit
+let base = { t0:0, t1:0, peaks:[] }, livePk = [];   // waveform: server peaks + live peaks while recording
+
+const fmt = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
+const fmt1 = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${(s%60).toFixed(1).padStart(4,'0')}`; };
+const say = t => { $('msg').textContent = t || ''; };
+const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+
+/* ================= mic: raw, no browser processing ================= */
+// the chosen mic is remembered across reloads: by device id, and by name when the id changes
+const MIC_KEY = 'audiobook-booth-mic';
+async function openMic(deviceId) {
+  const audio = { echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1, sampleRate:SR };
+  if (deviceId) audio.deviceId = { exact: deviceId };
+  return navigator.mediaDevices.getUserMedia({ audio });
+}
+async function mic(deviceId) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(MIC_KEY) || 'null'); } catch (e) {}
+  if (!deviceId && saved) {
+    try { stream = await openMic(saved.id); }
+    catch (e) {
+      // id no longer valid: look the mic up by its name; if it is unplugged, fall back to the default
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+      const hit = devs.find(d => d.label && d.label === saved.label);
+      stream = hit ? await openMic(hit.deviceId) : await openMic();
+      if (!hit) say(`Your saved mic (${saved.label}) isn't connected, so the booth is using the default mic.`);
+    }
+  } else {
+    stream = await openMic(deviceId);
+  }
+  if (!ctx) { ctx = new AudioContext({ sampleRate: SR }); await ctx.audioWorklet.addModule('/worklet.js'); }
+  if (ctx.sampleRate !== SR) say(`Warning: audio runs at ${ctx.sampleRate} Hz, not ${SR}. Recording is blocked.`);
+  const src = ctx.createMediaStreamSource(stream);
+  if (node) node.disconnect();
+  if (meterNode) meterNode.disconnect();
+  node = new AudioWorkletNode(ctx, 'booth-capture');          // raw: what gets recorded
+  node.port.onmessage = e => onBlock(e.data);
+  src.connect(node);
+  // metering path: the same hum/rumble filter mastering applies (90 Hz high-pass, notches
+  // at 60/120/180 Hz), so the readouts judge what will be left after mastering
+  meterNode = new AudioWorkletNode(ctx, 'booth-capture');
+  meterNode.port.onmessage = e => onMeter(e.data);
+  let last = src;
+  const chainF = [['highpass', 90, 0.54], ['highpass', 90, 1.31], ['notch', 60, 30], ['notch', 120, 30], ['notch', 180, 30]];
+  for (const [type, f, q] of chainF) { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; last.connect(b); last = b; }
+  last.connect(meterNode);
+  const s = stream.getAudioTracks()[0].getSettings();
+  if (s.echoCancellation || s.noiseSuppression || s.autoGainControl) say('Warning: the browser kept some voice processing on.');
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  $('mic').innerHTML = devs.map(d => `<option value="${d.deviceId}">${esc(d.label || 'mic')}</option>`).join('');
+  $('mic').value = s.deviceId || '';
+  if (deviceId) {   // the user picked this one: remember it
+    const d = devs.find(x => x.deviceId === s.deviceId);
+    localStorage.setItem(MIC_KEY, JSON.stringify({ id: s.deviceId, label: d ? d.label : '' }));
+  }
+}
+$('mic').onchange = () => mic($('mic').value);
+
+let rawPk = -120;
+function onMeter(f) {      // filtered copy: voice level and distance above the room
+  let ss = 0; for (let i = 0; i < f.length; i++) ss += f[i] * f[i];
+  const now = performance.now() / 1000;
+  frames.push({ t:now, db: 10 * Math.log10(Math.max(ss / f.length, 1e-12)), pk: rawPk });
+  while (frames.length && frames[0].t < now - 4) frames.shift();
+}
+function onBlock(f) {      // raw: peaks (clipping happens before any filter) and recording
+  let pk = 0;
+  for (let i = 0; i < f.length; i++) { const a = Math.abs(f[i]); if (a > pk) pk = a; }
+  const now = performance.now() / 1000, pkdb = 20 * Math.log10(Math.max(pk, 1e-6));
+  rawPk = pkdb;
+  if (pkdb >= peakHold.db || now - peakHold.t > 2) peakHold = { db:pkdb, t:now };
+  if (rtCap) { rtCap.push(f); return; }
+  if (mode !== 'recording') return;
+  livePk.push(pk);
+  pending.push(f); liveSecs += f.length / SR;
+  if (pending.reduce((a, b) => a + b.length, 0) >= SR / 2) flush();
+}
+function toI16(blocks) {
+  const n = blocks.reduce((a, b) => a + b.length, 0), out = new Int16Array(n);
+  let o = 0; for (const b of blocks) for (let i = 0; i < b.length; i++) { const v = Math.max(-1, Math.min(1, b[i])); out[o++] = v < 0 ? v * 32768 : v * 32767; }
+  return out;
+}
+function flush() {
+  if (!pending.length || !seg) return chain;
+  const data = toI16(pending), s = seg, id = sec.id; pending = [];
+  chain = chain.then(() => api(`/api/seg/chunk?id=${id}&seg=${s}`, { method:'POST', body:data.buffer }))
+               .catch(e => say('SAVE FAILED: ' + e.message + ' (stop and check the booth log)'));
+  return chain;
+}
+
+/* ================= live meter + tiles ================= */
+function liveStats() {
+  const fl = roomFloor ?? -70;
+  const voiced = frames.filter(x => x.db > Math.max(fl + 15, -55));
+  const speech = voiced.length >= 4 ? 10 * Math.log10(voiced.reduce((a, x) => a + Math.pow(10, x.db / 10), 0) / voiced.length) : null;
+  return { speech, snr: speech == null ? null : speech - fl, peak: peakHold.db };
+}
+function cls(v, good, warn) { return v == null ? '' : (v >= good ? 'good' : v >= warn ? 'warn' : 'bad'); }
+function drawMeter() {
+  const cv = $('meter'), g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  const N = 60, gap = 4, sw = (W - gap * (N - 1)) / N, x = db => Math.max(0, Math.min(1, (db + 60) / 60)) * W;
+  g.clearRect(0, 0, W, H);
+  const cur = frames.length ? frames[frames.length - 1].pk : -120, segH = 30;
+  for (let i = 0; i < N; i++) {          // one segment per dB, lit up to the live peak
+    const db = -60 + i + 1;
+    const col = db > -3 ? '#FF4D5E' : db > -6 ? '#FFB547' : db > -12 ? '#3DDC97' : '#4CC9F0';
+    g.globalAlpha = db <= cur ? 1 : 0.13; g.fillStyle = col;
+    g.fillRect(i * (sw + gap), 0, sw, segH);
+  }
+  g.globalAlpha = 1;
+  const ph = peakHold.db;               // peak hold tick
+  if (ph > -60) { g.fillStyle = ph > -3 ? '#FF4D5E' : '#E6EBF1'; g.fillRect(x(ph) - 3, 0, 6, segH); }
+  if (roomFloor != null && roomFloor > -60) { g.fillStyle = '#5C6876'; g.fillRect(x(roomFloor) - 1, 0, 3, segH); }
+  // voice target band (-30 to -20) as a bracket under the bar, and the live voice level
+  g.fillStyle = '#1E4D3A'; g.fillRect(x(-30), segH + 6, x(-20) - x(-30), 6);
+  const st = liveStats();
+  if (st.speech != null) { g.fillStyle = st.speech >= -30 && st.speech <= -20 ? '#3DDC97' : '#FFB547'; g.beginPath(); g.moveTo(x(st.speech), segH + 3); g.lineTo(x(st.speech) - 9, segH + 17); g.lineTo(x(st.speech) + 9, segH + 17); g.fill(); }
+  g.fillStyle = '#5C6876'; g.font = '20px "JetBrains Mono", ui-monospace, monospace';
+  for (let d = -48; d <= 0; d += 12) g.fillText(String(d), x(d) - (d === 0 ? 14 : 22), H - 4);
+  $('tVoice').textContent = st.speech == null ? '–' : st.speech.toFixed(0) + ' dB';
+  $('tVoice').className = 'v ' + (st.speech == null ? '' : st.speech > -14 ? 'warn' : st.speech >= -50 ? 'good' : 'warn');
+  $('tPeak').textContent = st.peak < -100 ? '–' : st.peak.toFixed(1) + ' dB';
+  $('tPeak').className = 'v ' + (st.peak > -1 ? 'bad' : st.peak > -3 ? 'warn' : st.peak < -100 ? '' : 'good');
+  $('tSnr').textContent = st.snr == null ? '–' : st.snr.toFixed(0) + ' dB';
+  $('tSnr').className = 'v ' + cls(st.snr, 28, 28);
+  let live = '–', ls = roomFloor == null ? 'run a room-tone check' : ' ';
+  if (st.peak > -1) { live = 'Clipping'; ls = 'turn the gain down'; $('tLive').className = 'v bad'; }
+  else if (st.snr != null && st.snr < 28) { live = 'Noisy / far'; ls = 'would fail ACX: check for noise, or get closer'; $('tLive').className = 'v bad'; }
+  else if (st.peak > -3) { live = 'Hot'; ls = 'a touch less gain'; $('tLive').className = 'v warn'; }
+  else if (st.snr != null) { live = 'Sounds solid'; ls = 'level and room are good'; $('tLive').className = 'v good'; }
+  else $('tLive').className = 'v';
+  $('tLive').textContent = live; $('tLiveS').textContent = ls; $('tLiveBox').title = ls;
+  if (mode === 'recording') { $('clock').firstChild.nodeValue = fmt(tlDur + liveSecs); drawWave(); }
+  requestAnimationFrame(drawMeter);
+}
+
+/* ================= take report ================= */
+function showReport(q) {
+  const r = $('report');
+  if (!q || !q.take) { r.innerHTML = '<span class="verdict">No take yet</span>'; return; }
+  const t = q.take, s = q.section;
+  // last passage read cleanly: offer to close the section
+  const ready = t.level === 'good' && sec && curP === sec.passages.length - 1;
+  $('doneBtn').className = ready ? 'good' : '';
+  if (ready) say('That was the last passage and the take is solid. Press "Mark section done" if you are happy with it.');
+  const n = (k, v, c = '') => `${k} <b class="${c}">${v}</b>`;
+  const nums = [
+    t.speech_db != null ? n('voice', t.speech_db) : '',
+    n('peak', t.peak_db, t.peak_db > -1 ? 'bad' : t.peak_db > -3 ? 'warn' : ''),
+    t.snr_db != null ? n('above room', t.snr_db, cls(t.snr_db, 28, 28) === 'bad' ? 'bad' : '') : '',
+    t.mastered_floor_db != null ? n('room after mastering', t.mastered_floor_db, t.acx_floor_ok ? '' : 'warn') + ' (ACX ≤ −60)' : '',
+  ].filter(Boolean).join(' · ');
+  r.innerHTML = `<span class="verdict ${t.level}">Last take · ${esc(t.verdict)}</span>
+    <span class="nums">${fmt(t.dur)} · ${nums}</span>
+    ${s && s !== t ? `<span class="sec">Whole section ${fmt(s.dur)}: <b class="${s.level}">${esc(s.verdict)}</b></span>` : ''}
+    ${t.notes.length ? `<div class="notes">${t.notes.map(esc).join(' · ')}</div>` : ''}`;
+}
+
+/* ================= recording ================= */
+async function startRec() {
+  if (playAt) stopPlay();
+  viewEnd = null;
+  if (ctx.state !== 'running') await ctx.resume();
+  if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
+  const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
+  seg = r.seg; pending = []; liveSecs = 0; livePk = []; if ($('chunk').className !== 'cut') hideChunk();
+  setMode('recording');
+}
+async function stopRec() {
+  if (mode !== 'recording') return;
+  setMode('saving');
+  flush(); await chain;
+  const r = await api(`/api/seg/stop?id=${sec.id}&seg=${seg}`, { method:'POST' });
+  seg = null; tlDur = r.dur; livePk = []; showDur(); setMode('idle'); showReport(r.qc); markResume(); $('redoBtn').disabled = true;
+  await loadWave(); loadAlign();
+}
+
+/* ================= flub: pick a cut, pre-roll, punch in ================= */
+async function flub() {
+  if (mode === 'recording') await stopRec();
+  if (mode !== 'idle') return;
+  stopPlay();
+  if (viewEnd != null) { viewEnd = null; await loadWave(); }
+  const r = await api(`/api/pauses?id=${sec.id}&t=${tlDur}`);
+  cands = r.candidates; ci = 0;
+  if (!cands.length) { say('No pause found in the last 90 s. Use Undo, or read on.'); return; }
+  setMode('cut'); drawWave(); cutHint();
+}
+// the words the reader said just before time t (from the on-device transcript)
+function wordsBefore(t, n = 7) {
+  const w = aln.words.filter(x => x[2] <= t + 0.05).slice(-n).map(x => x[0]);
+  return w.length ? '…' + w.join(' ') : '';
+}
+function cutHint() {
+  const c = cands[ci], wb = wordsBefore(c.t);
+  say(`Cut ${ci + 1} of ${cands.length} at ${fmt(c.t)} · ${c.kind} pause · ${(tlDur - c.t).toFixed(1)} s back`);
+  const box = $('chunk'); box.className = 'cut'; chunkI = null;
+  box.innerHTML = `<span>Pick up after:</span> <span class="q">${wb ? esc(wb) : '(playing the last few seconds before the cut)'}</span>
+    <span class="tip"><kbd>R</kbd> plays 2.5 s, then records by itself · <kbd>←</kbd> <kbd>→</kbd> earlier / later cut · <kbd>Space</kbd> hear it again · <kbd>Esc</kbd> cancel</span>`;
+  if (!wb && aln.pending) say('Still transcribing the last take, so the words will show in a moment. Listen for where the voice stops.');
+  play(Math.max(0, c.t - 4), c.t).catch(() => {});
+}
+function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; curBar = null; setPlayLbl(); }
+
+/* ================= chunks: where each passage starts in the recording ================= */
+async function loadAlign() {
+  if (!sec) return;
+  clearTimeout(alnTimer);
+  try { aln = await api(`/api/align?id=${sec.id}`); } catch (e) { return; }
+  if (chunkI != null) showChunk(chunkI);
+  else if (curBar === 'cursor' && headT != null) showCursor(headT, true);
+  else { drawWave(); drawOverview(); }
+  if (aln.pending && sec) alnTimer = setTimeout(loadAlign, 4000);
+}
+function showChunk(i) {
+  if (mode !== 'idle') return;
+  const p = sec.passages[i], t = aln.starts[p.id], box = $('chunk');
+  chunkI = i; curBar = 'chunk'; box.className = '';
+  if (t == null || t >= tlDur) {
+    headT = null;
+    box.innerHTML = (aln.pending
+      ? `<span>Finding where <b>${p.id}</b> starts in the recording…</span>`
+      : `<span><b>${p.id}</b> isn't in the recording yet.</span> <span class="tip">Read on to reach it, or use Undo / Start over.</span>`)
+      + `<button class="x" id="cX">Close</button>`;
+  } else {
+    headT = t; ensureVisible(t); setPlayLbl();
+    box.innerHTML = `<span><b>${p.id}</b> starts at <b>${fmt(t)}</b> in the recording.</span>
+      <button id="cPlay">▶ Play from here <kbd>Space</kbd></button><button id="cRec" class="primary">● Record from here <kbd>R</kbd></button>
+      <span class="tip">Record from here sets aside the ${fmt(tlDur - t)} after it (asks first; Undo brings it back).</span>
+      <button class="x" id="cX">Close</button>`;
+    $('cPlay').onclick = () => togglePlay();
+    $('cRec').onclick = () => recordFrom(i);
+  }
+  $('cX').onclick = () => { hideChunk(); drawWave(); drawOverview(); };
+  drawWave(); drawOverview();
+}
+async function recordFrom(i) {
+  const p = sec.passages[i], t = aln.starts[p.id];
+  if (t == null || mode !== 'idle') return;
+  if (i === 0 || t < 0.5) { $('restartBtn').onclick(); return; }
+  const ok = await askModal(`Re-record from ${p.id}?`,
+    `This sets aside the ${fmt(tlDur - t)} recorded after the start of ${p.id}, plays a short lead-in, and starts recording. ` +
+    `Nothing is deleted: Undo (U) brings it back. If you have already recorded the new take, press U twice: once for the new take, once for the rest.`, `Record from ${p.id}`);
+  if (!ok) { say('Kept. Nothing changed.'); return; }
+  // cut in the pause just before the passage's first word, keeping that pause's length
+  const r = await api(`/api/pauses?id=${sec.id}&t=${t + 0.35}`);
+  const c = r.candidates.find(x => x.t <= t + 0.05) || { t: Math.max(0, t - 0.2), len: 0.4, kind: 'sentence' };
+  hideChunk(); setPassage(i, false);
+  cands = [c]; ci = 0;
+  await punchIn();
+}
+/* ================= cursor: click the waveform, play or record from there ================= */
+function passageAt(t) {
+  let k = -1;
+  sec.passages.forEach((p, i) => { const s = aln.starts[p.id]; if (s != null && s <= t + 0.05) k = i; });
+  return k;
+}
+function ensureVisible(t) {
+  const [w0] = winT();
+  if (t >= w0 && t <= w0 + SPAN) return Promise.resolve();
+  viewEnd = Math.min(tlDur, t + SPAN * 0.6);
+  return loadWave();
+}
+function showCursor(t, quiet = false) {
+  if (mode !== 'idle' || !sec) return;
+  headT = t; chunkI = null; curBar = 'cursor'; setPlayLbl();
+  const k = passageAt(t), wb = wordsBefore(t, 8), box = $('chunk'), atEnd = t >= tlDur - 0.3;
+  if (!quiet) { ensureVisible(t); if (k >= 0 && k !== curP) setPassage(k, true); }
+  box.className = '';
+  box.innerHTML = `<span>Cursor at <b>${fmt1(t)}</b>${k >= 0 ? ` in <b>${sec.passages[k].id}</b>` : ''}</span>
+    ${wb ? `<span class="q">${esc(wb)}</span>` : ''}
+    <button id="cPlay">▶ Play from cursor <kbd>Space</kbd></button>
+    <button id="cRec" class="primary">● Record from cursor <kbd>R</kbd></button>
+    <span class="tip">${atEnd ? 'This is the end of the recording, so recording just carries on.'
+      : `Records over the ${fmt(tlDur - t)} after the cursor (asks first; Undo brings it back).`}</span>
+    <button class="x" id="cX">Close</button>`;
+  $('cPlay').onclick = () => togglePlay();
+  $('cRec').onclick = () => recordFromCursor();
+  $('cX').onclick = () => { stopPlay(); hideChunk(); drawWave(); drawOverview(); };
+  drawWave(); drawOverview();
+}
+async function recordFromCursor() {
+  const t = headT;
+  if (t == null || mode !== 'idle') return;
+  stopPlay();
+  if (t >= tlDur - 0.3) { hideChunk(); viewEnd = null; await startRec(); say('Recording on from the end.'); return; }
+  if (t < 0.5) { $('restartBtn').onclick(); return; }
+  // cut in the pause at or just before the cursor, so the cut never lands mid-word
+  const r = await api(`/api/pauses?id=${sec.id}&t=${Math.min(tlDur, t + 0.6)}`);
+  let c = r.candidates.find(x => x.t <= t + 0.3), note = '';
+  if (!c || t - c.t > 1.5) {
+    // no real pause close by: cut in the gap between the two words nearest the cursor
+    let g = null;
+    for (let i = 0; i + 1 < aln.words.length; i++) {
+      const a = aln.words[i][2], b = aln.words[i + 1][1], m = (a + Math.max(a, b)) / 2;
+      if (!g || Math.abs(m - t) < Math.abs(g.t - t)) g = { t: m, len: Math.max(0.2, b - a), kind: 'word gap' };
+    }
+    if (g && Math.abs(g.t - t) <= 1.5) c = g;
+    else if (!c || t - c.t > 4) c = { t, len: 0.3, kind: 'cursor' };
+  }
+  if (c.kind === 'cursor') note = 'There is no pause or word gap near the cursor, so the cut is exactly at the cursor. ';
+  else if (Math.abs(t - c.t) > 0.15) note = `The cut moves ${(Math.abs(t - c.t)).toFixed(1)} s ${c.t < t ? 'back' : 'forward'} to the ${c.kind === 'word gap' ? 'gap between words' : 'pause'} nearest your cursor, so it doesn't land mid-word. `;
+  const ok = await askModal(`Re-record from ${fmt1(c.t)}?`,
+    note + `This sets aside the ${fmt(tlDur - c.t)} recorded after that point, plays a short lead-in, and starts recording. ` +
+    `Nothing is deleted: Undo (U) brings it back. If you have already recorded the new take, press U twice: once for the new take, once for the rest.`,
+    'Record from here');
+  if (!ok) { say('Kept. Nothing changed.'); return; }
+  const k = passageAt(c.t);
+  hideChunk(); if (k >= 0) setPassage(k, false);
+  cands = [c]; ci = 0; viewEnd = null;
+  await punchIn();
+}
+// jump the cursor: to the previous / next pause, or the previous / next chunk start
+async function jump(dir, kind) {
+  if (!sec || mode !== 'idle' || tlDur <= 0) return;
+  const from = playAt ? playPos() : headT != null ? headT : tlDur, wasPlaying = !!playAt;
+  let t = null;
+  if (kind === 'chunk') {
+    const st = sec.passages.map(p => aln.starts[p.id]).filter(x => x != null && x <= tlDur).sort((a, b) => a - b);
+    if (!st.length) { say(aln.pending ? 'Still finding the chunk starts. Try again in a few seconds.' : 'No chunk starts found in this recording yet.'); return; }
+    // going back while playing: a little slack so you can step past the start you just heard
+    t = dir < 0 ? [...st].reverse().find(x => x < from - (wasPlaying ? 1.0 : 0.1)) : st.find(x => x > from + 0.1);
+    if (t == null && dir < 0) t = 0;
+  } else {
+    const q = dir < 0 ? from : Math.min(tlDur, from + 90);
+    const r = await api(`/api/pauses?id=${sec.id}&t=${q}`);
+    const c = r.candidates.map(x => x.t);
+    t = dir < 0 ? c.find(x => x < from - (wasPlaying ? 0.6 : 0.1)) : [...c].reverse().find(x => x > from + 0.1);
+    if (t == null && dir < 0) t = 0;
+  }
+  if (t == null) { say(dir > 0 ? `No later ${kind === 'chunk' ? 'chunk start' : 'pause'} in the recording.` : 'Already at the start.'); return; }
+  showCursor(t);
+  if (wasPlaying) playFrom(t);
+}
+$('jChB').onclick = () => jump(-1, 'chunk');
+$('jPB').onclick = () => jump(-1, 'pause');
+$('jPF').onclick = () => jump(1, 'pause');
+$('jChF').onclick = () => jump(1, 'chunk');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const playPos = () => playAt ? playAt.t0 + Math.max(0, ctx.currentTime - playAt.c0) : null;
+function setPlayLbl() {
+  $('playBtn').innerHTML = (playAt ? '❚❚ Pause' : headT != null ? '▶ Play from cursor' : 'Play last 8 s') + ' <kbd>Space</kbd>';
+}
+function stopPlay() {
+  playTok++;
+  srcs.forEach(x => { try { x.stop(); } catch (e) {} }); srcs = [];
+  if (player) { try { player.stop(); } catch (e) {} player = null; }
+  playAt = null; setPlayLbl();
+}
+function togglePlay() {
+  if (playAt) {                       // pause: the cursor stays where playback stopped, so Space resumes there
+    const pos = playPos(); stopPlay();
+    if (mode === 'idle' && pos < tlDur - 0.05) showCursor(pos, true); else { drawWave(); drawOverview(); }
+    return;
+  }
+  if (player) { stopPlay(); drawWave(); drawOverview(); return; }
+  playFrom(headT != null ? headT : Math.max(0, tlDur - 8));
+}
+async function fetchBuf(t0, t1) {
+  const b = await (await fetch(`/api/audio?id=${sec.id}&t0=${t0}&t1=${t1}`)).arrayBuffer();
+  return b.byteLength <= 44 ? null : ctx.decodeAudioData(b);
+}
+// plays from t to the end of the recording, 20 s at a time, back to back, with a moving playhead
+async function playFrom(t) {
+  stopPlay();
+  const tok = ++playTok, STEP = 20;
+  if (ctx.state !== 'running') await ctx.resume();
+  let cur = t, when = 0, next = fetchBuf(cur, Math.min(tlDur, cur + STEP));
+  while (cur < tlDur - 0.01) {
+    const ab = await next;
+    if (tok !== playTok || !ab) break;
+    if (!playAt) { when = ctx.currentTime + 0.03; playAt = { t0: t, c0: when }; setPlayLbl(); requestAnimationFrame(tickPlay); }
+    const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination); src.start(when); srcs.push(src);
+    when += ab.duration; cur = Math.min(tlDur, cur + STEP);
+    next = cur < tlDur - 0.01 ? fetchBuf(cur, Math.min(tlDur, cur + STEP)) : null;
+    while (tok === playTok && when - ctx.currentTime > 6) await sleep(200);   // keep only a few seconds queued
+  }
+  while (tok === playTok && playAt && ctx.currentTime < when) await sleep(100);
+  if (tok === playTok) { playAt = null; srcs = []; setPlayLbl(); drawWave(); drawOverview(); }
+}
+function tickPlay() {
+  if (!playAt) return;
+  const p = playPos(), [w0] = winT();
+  if ((p > w0 + SPAN - 1.5 || p < w0) && p < tlDur && !waveBusy) {
+    viewEnd = Math.min(tlDur, p + SPAN - 3);
+    waveBusy = true; loadWave().finally(() => { waveBusy = false; });
+  }
+  drawWave(); drawOverview();
+  requestAnimationFrame(tickPlay);
+}
+async function play(t0, t1, onend) {
+  stopPlay();
+  const buf = await (await fetch(`/api/audio?id=${sec.id}&t0=${t0}&t1=${t1}`)).arrayBuffer();
+  if (buf.byteLength <= 44) { onend && onend(); return; }
+  const ab = await ctx.decodeAudioData(buf);
+  player = ctx.createBufferSource(); player.buffer = ab; player.connect(ctx.destination);
+  player.onended = () => { player = null; onend && onend(); };
+  player.start();
+}
+async function punchIn() {
+  const c = cands[ci];
+  setMode('preroll'); hideChunk(); viewEnd = null;
+  const r = await api(`/api/punch?id=${sec.id}`, { method:'POST', body: JSON.stringify({ t:c.t, len:c.len }) });
+  tlDur = r.dur; showDur(); await loadWave();
+  say('Pre-roll… read on from the cut.');
+  await play(Math.max(0, c.t - 2.5), c.t, async () => { if (mode === 'preroll') { await startRec(); say('Recording from the cut.'); } });
+}
+
+/* ================= passages ================= */
+function render(text) {
+  return text.split(/\n\s*\n/).map(block => {
+    const lines = block.split('\n');
+    if (lines.every(l => l.startsWith('- '))) return '<ul>' + lines.map(l => `<li>${esc(l.slice(2))}</li>`).join('') + '</ul>';
+    if (lines.every(l => l.startsWith('> '))) return `<blockquote>${lines.map(l => esc(l.slice(2))).join('<br>')}</blockquote>`;
+    return `<p>${esc(block).replace(/\n/g, '<br>')}</p>`;
+  }).join('');
+}
+// ↓/↑ step paragraph by paragraph, so a passage taller than the screen never needs the
+// mouse; crossing the end of a passage moves to the next one. Passage IDs are unchanged.
+let curB = 0, undoArm = 0;
+const blocks = el => [...el.children].filter(c => !c.classList.contains('pid') && !c.classList.contains('note'));
+function showBlock(scroll = true) {
+  document.querySelectorAll('.blk').forEach(b => b.classList.remove('blk'));
+  const ps = document.querySelectorAll('.passage'), bs = blocks(ps[curP]);
+  if (!bs.length) return;
+  curB = Math.max(0, Math.min(bs.length - 1, curB));
+  bs[curB].classList.add('blk');
+  if (scroll) (curB === 0 ? ps[curP] : bs[curB]).scrollIntoView({ behavior:'smooth', block:'start' });
+}
+function step(dir) {
+  const ps = document.querySelectorAll('.passage'), n = blocks(ps[curP]).length;
+  if (dir > 0 && curB < n - 1) { curB++; showBlock(); return; }
+  if (dir < 0 && curB > 0) { curB--; showBlock(); return; }
+  if (dir > 0 && curP < ps.length - 1) { setPassage(curP + 1); }
+  else if (dir < 0 && curP > 0) { setPassage(curP - 1); }
+}
+function setPassage(i, scroll = true) {
+  const ps = document.querySelectorAll('.passage');
+  if (!ps.length) return;
+  curP = Math.max(0, Math.min(ps.length - 1, i));
+  ps.forEach((el, k) => el.classList.toggle('cur', k === curP));
+  curB = 0; showBlock(scroll);
+  api(`/api/passage?id=${sec.id}`, { method:'POST', body: JSON.stringify({ passage: sec.passages[curP].id }) }).catch(() => {});
+}
+
+/* ================= waveform ================= */
+const SPAN = 30;
+// the 30 s the waveform shows: the end of the recording, unless you clicked or scrolled elsewhere
+function winT() {
+  if (mode === 'recording' || viewEnd == null) {
+    const end = mode === 'recording' ? tlDur + liveSecs : tlDur, t0 = Math.max(0, end - SPAN);
+    return [t0, t0 + SPAN];
+  }
+  const t1 = Math.min(tlDur, Math.max(viewEnd, Math.min(SPAN, tlDur))), t0 = Math.max(0, t1 - SPAN);
+  return [t0, t0 + SPAN];
+}
+async function loadWave() {
+  const [t0] = winT(), t1 = Math.min(tlDur, t0 + SPAN);
+  base = t1 > t0 ? { t0, t1, ...(await api(`/api/peaks?id=${sec.id}&t0=${t0}&t1=${t1}&n=1200`)) } : { t0:0, t1:0, peaks:[] };
+  drawWave(); drawOverview(true);
+}
+const dbh = p => Math.max(0, (20 * Math.log10(Math.max(p, 1e-6)) + 60) / 60);   // log-scaled height, 0..1
+function drawWave() {
+  const cv = $('wave'), g = cv.getContext('2d'), W = cv.width, H = cv.height, mid = H / 2;
+  g.clearRect(0, 0, W, H);
+  const end = mode === 'recording' ? tlDur + liveSecs : tlDur;
+  const [t0] = winT(), x = t => (t - t0) / SPAN * W;
+  // grid
+  g.strokeStyle = '#141A21'; g.lineWidth = 2;
+  [-6, -12, -24].forEach(d => { const h = (d + 60) / 60 * mid * .95; g.beginPath(); g.moveTo(0, mid - h); g.lineTo(W, mid - h); g.moveTo(0, mid + h); g.lineTo(W, mid + h); g.stroke(); });
+  g.fillStyle = '#5c636f'; g.font = '22px -apple-system, sans-serif';
+  for (let s = Math.ceil(t0 / 5) * 5; s <= end; s += 5) { g.fillRect(x(s), 0, 2, 14); g.fillText(fmt(s), x(s) + 6, 24); }
+  const bar = (xx, w, p, col) => { const h = dbh(p) * mid * .95; g.fillStyle = col; g.fillRect(xx, mid - h, w, Math.max(2, h * 2)); };
+  if (base.peaks.length) {
+    const w = (x(base.t1) - x(base.t0)) / base.peaks.length;
+    base.peaks.forEach((p, i) => { const xx = x(base.t0) + i * w; if (xx >= -w) bar(xx, Math.max(1.5, w), p, '#3A8FB0'); });
+  }
+  if (mode === 'recording' && livePk.length) {
+    const bw = 4096 / SR / SPAN * W;
+    livePk.forEach((p, i) => bar(x(tlDur) + i * bw, Math.max(1.5, bw), p, 20 * Math.log10(p + 1e-9) > -3 ? '#FF4D5E' : '#3DDC97'));
+    g.fillStyle = '#FF4D5E'; g.shadowColor = '#FF4D5E'; g.shadowBlur = 12; g.fillRect(x(end) - 2, 0, 4, H); g.shadowBlur = 0;
+  }
+  if (mode === 'cut' && cands.length) {
+    g.fillStyle = '#ef4f5626'; g.fillRect(x(cands[ci].t), 0, W - x(cands[ci].t), H);
+    cands.forEach((c, k) => { if (x(c.t) < 0) return; g.fillStyle = k === ci ? '#e6b450' : '#e6b45066'; g.fillRect(x(c.t) - (k === ci ? 4 : 1.5), 0, k === ci ? 8 : 3, H); });
+  }
+  // chunk markers (where each passage starts, from the transcript); click a label to pick that chunk
+  markRects = [];
+  if (sec) {
+    g.font = '500 22px "JetBrains Mono", ui-monospace, monospace';
+    sec.passages.forEach((p, k) => {
+      const st = aln.starts[p.id];
+      if (st == null || st > tlDur + 0.01) return;
+      const xx = x(st), tw = g.measureText(p.id).width + 18;
+      if (xx + tw < 0 || xx > W) return;
+      const on = k === curP;
+      g.fillStyle = on ? '#4CC9F0AA' : '#8793A166'; g.fillRect(xx - 1, 0, 2, H);
+      g.fillStyle = on ? '#0B2230' : '#151B22'; g.fillRect(xx, H - 36, tw, 32);
+      g.fillStyle = on ? '#4CC9F0' : '#9AA6B4'; g.fillText(p.id, xx + 9, H - 13);
+      markRects.push({ k, x: xx, w: tw, y: H - 36 });
+    });
+  }
+  const pp = playPos();
+  if (pp != null && x(pp) >= 0 && x(pp) <= W) { g.fillStyle = '#F7F9FB'; g.fillRect(x(pp) - 1.5, 0, 3, H); }
+  if (headT != null && mode === 'idle' && x(headT) >= 0) { g.fillStyle = '#4CC9F0'; g.shadowColor = '#4CC9F0'; g.shadowBlur = 12; g.fillRect(x(headT) - 2, 0, 4, H); g.shadowBlur = 0; }
+  if (!base.peaks.length && mode !== 'recording') { g.fillStyle = '#7D8996'; g.font = '30px Inter, -apple-system, sans-serif'; g.fillText('Nothing recorded in this section yet. Press R to start.', 30, mid + 10); }
+}
+async function drawOverview(force = false) {
+  if (!sec) return;
+  if (tlDur > 0 && (force || ov.dur !== tlDur)) {
+    const r = await api(`/api/peaks?id=${sec.id}&t0=0&t1=${tlDur}&n=1200`);
+    ov = { dur: tlDur, peaks: r.peaks };
+  }
+  const cv = $('overview'), g = cv.getContext('2d'), W = cv.width, H = cv.height;
+  g.clearRect(0, 0, W, H);
+  if (tlDur <= 0 || !ov.peaks.length) return;
+  const w = W / ov.peaks.length;
+  ov.peaks.forEach((p, i) => { const h = dbh(p) * H * .9; g.fillStyle = '#25506A'; g.fillRect(i * w, H / 2 - h / 2, Math.max(1, w), Math.max(1, h)); });
+  const [w0] = winT(), a = w0 / tlDur * W, b = Math.min(W, (w0 + SPAN) / tlDur * W);
+  g.fillStyle = '#4CC9F01F'; g.fillRect(a, 0, b - a, H); g.fillStyle = '#4CC9F0'; g.fillRect(a, 0, 3, H); g.fillRect(b - 3, 0, 3, H);
+  g.fillStyle = '#9AA6B4AA';
+  sec.passages.forEach(p => { const st = aln.starts[p.id]; if (st != null && st <= tlDur) g.fillRect(st / tlDur * W - 1, 0, 2, H * .45); });
+  if (headT != null) { const hx = headT / tlDur * W; g.fillStyle = '#4CC9F0'; g.fillRect(hx - 3, 0, 6, H); }
+  const pp = playPos(); if (pp != null) { g.fillStyle = '#F7F9FB'; g.fillRect(pp / tlDur * W - 2, 0, 4, H); }
+}
+// click the waveform: put the cursor there (or pick a chunk by its label); click the strip: jump there
+$('wave').addEventListener('click', e => {
+  if (!sec || mode !== 'idle' || tlDur <= 0) return;
+  const cv = $('wave'), r = cv.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  const cx = fx * cv.width, cy = fy * cv.height;
+  const m = markRects.find(m => cx >= m.x - 4 && cx <= m.x + m.w && cy >= m.y - 4);
+  if (m) { stopPlay(); setPassage(m.k, true); showChunk(m.k); return; }
+  const [w0] = winT(), t = Math.min(tlDur, Math.max(0, w0 + fx * SPAN)), wasPlaying = !!playAt;
+  showCursor(t);
+  if (wasPlaying) playFrom(t);
+});
+$('overview').addEventListener('click', e => {
+  if (!sec || mode !== 'idle' || tlDur <= 0) return;
+  const r = $('overview').getBoundingClientRect(), t = Math.min(tlDur, Math.max(0, (e.clientX - r.left) / r.width * tlDur));
+  const wasPlaying = !!playAt;
+  viewEnd = Math.min(tlDur, t + SPAN / 2); loadWave();
+  showCursor(t);
+  if (wasPlaying) playFrom(t);
+});
+// scroll (or swipe sideways) over the waveform to move along the recording
+$('wave').addEventListener('wheel', e => {
+  if (!sec || mode !== 'idle' || tlDur <= SPAN) return;
+  e.preventDefault();
+  const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY, [w0] = winT();
+  viewEnd = Math.min(tlDur, Math.max(SPAN, w0 + SPAN + d * SPAN / 900));
+  if (viewEnd >= tlDur - 0.05) viewEnd = null;
+  drawWave(); drawOverview();
+  clearTimeout(wheelT); wheelT = setTimeout(loadWave, 150);
+}, { passive:false });
+
+/* ================= modes, keys ================= */
+function setMode(m) {
+  mode = m;
+  $('mode').textContent = { idle:'ready', recording:'recording', saving:'saving', cut:'choose cut', preroll:'pre-roll' }[m] || m;
+  $('mode').className = m === 'recording' ? 'rec' : (m === 'cut' || m === 'preroll') ? 'cut' : '';
+  $('recLbl').textContent = m === 'recording' ? 'Stop' : 'Record';
+  document.body.classList.toggle('rec', m === 'recording');
+  $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
+  $('help').innerHTML = m === 'cut'
+    ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>Space</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>R</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
+    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; <kbd>Space</kbd> play / pause &nbsp;·&nbsp; <kbd>R</kbd> record &nbsp;·&nbsp; <kbd>U</kbd> / <kbd>⇧U</kbd> undo / redo &nbsp;·&nbsp; click the waveform to set a cursor &nbsp;·&nbsp; <kbd>←</kbd> <kbd>→</kbd> jump a pause, with <kbd>Shift</kbd> a chunk &nbsp;·&nbsp; Undo asks before removing more than 5 s';
+}
+function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
+
+document.addEventListener('keydown', async e => {
+  if (!sec || e.target.tagName === 'SELECT') return;
+  if (!$('modal').classList.contains('hidden')) {        // only Esc works while asking
+    if (e.key === 'Escape') closeModal(false);
+    e.preventDefault(); return;
+  }
+  const k = e.key;
+  try {
+    const lk = k.toLowerCase(), cmd = e.metaKey || e.ctrlKey;
+    if (cmd && lk === 'z') { e.preventDefault(); if (mode === 'idle') await (e.shiftKey ? doRedo() : doUndo()); return; }
+    if (cmd) return;                                     // leave other browser shortcuts alone
+    // Space: play / pause. While recording it stops the take; it never starts one.
+    if (k === ' ' || lk === 'p') { e.preventDefault();
+      if (mode === 'recording') await stopRec();
+      else if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t);
+      else if (mode === 'idle') togglePlay(); }
+    // R: record. Stops a take in progress; punches in from a chosen flub cut; asks first
+    // before recording over anything (cursor or chunk in the middle of the recording).
+    else if (lk === 'r') { e.preventDefault();
+      if (mode === 'recording') await stopRec();
+      else if (mode === 'cut') await punchIn();
+      else if (mode === 'idle') {
+        if (chunkI != null && headT != null) await recordFrom(chunkI);
+        else if (curBar === 'cursor' && headT != null) await recordFromCursor();
+        else { stopPlay(); await startRec(); }
+      } }
+    else if (lk === 'f') { e.preventDefault(); await flub(); }
+    else if (mode === 'cut' && k === 'ArrowLeft') { e.preventDefault(); ci = Math.min(cands.length - 1, ci + 1); cutHint(); drawWave(); }
+    else if (mode === 'cut' && k === 'ArrowRight') { e.preventDefault(); ci = Math.max(0, ci - 1); cutHint(); drawWave(); }
+    else if (k === 'Escape') {
+      const wasPlaying = !!(playAt || player); stopPlay();
+      if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); hideChunk(); drawWave(); }
+      else if (!wasPlaying && (chunkI != null || curBar)) { hideChunk(); drawWave(); drawOverview(); }   // first Esc stops playback, the next clears the cursor
+      else { drawWave(); drawOverview(); } }
+    else if (lk === 'u' && mode === 'idle') { await (e.shiftKey ? doRedo() : doUndo()); }
+    else if ((k === 'ArrowLeft' || k === 'ArrowRight') && mode === 'idle') { e.preventDefault(); await jump(k === 'ArrowLeft' ? -1 : 1, e.shiftKey ? 'chunk' : 'pause'); }
+    else if (k === 'ArrowDown' && mode !== 'cut') { e.preventDefault(); step(1); }
+    else if (k === 'ArrowUp' && mode !== 'cut') { e.preventDefault(); step(-1); }
+  } catch (err) { say('Error: ' + err.message); if (mode !== 'recording') setMode('idle'); }
+});
+const press = (key, o = {}) => document.dispatchEvent(new KeyboardEvent('keydown', { key, ...o }));
+$('recBtn').onclick = () => press('r');
+$('flubBtn').onclick = () => press('f');
+$('playBtn').onclick = () => press(' ');
+$('undoBtn').onclick = () => press('u');
+$('redoBtn').onclick = () => press('U', { shiftKey: true });
+$('moreBtn').onclick = e => { e.stopPropagation(); $('moreMenu').classList.toggle('hidden'); };
+document.addEventListener('click', () => $('moreMenu').classList.add('hidden'));
+$('restartBtn').onclick = async () => {
+  if (mode === 'recording') await stopRec();
+  if (tlDur > 0) {
+    const ok = await askModal('Start this section over from the top?',
+      `This sets aside the ${fmt(tlDur)} recorded so far and puts you back at the first passage. ` +
+      `Nothing is deleted: Undo (U) right after brings it all back.`, 'Start over');
+    if (!ok) { say('Kept. Nothing changed.'); return; }
+  }
+  const r = await api(`/api/restart?id=${sec.id}`, { method:'POST' });
+  stopPlay(); viewEnd = null;
+  tlDur = r.dur; showDur(); base = { t0:0, t1:0, peaks:[] }; await loadWave(); drawWave();
+  setPassage(0); markResume(); showReport(null); $('redoBtn').disabled = true; hideChunk(); loadAlign();
+  say('Starting from the top. Press R when ready.');
+};
+
+/* ================= undo / redo ================= */
+// Undo never removes more than a few seconds of reading without a real confirmation
+// (a dialog with its own button; the U key can't confirm it). After undo or redo the
+// script jumps to the passage where the recording now ends, marked "resume here".
+let modalDone = null;
+function askModal(title, body, go) {
+  $('mTitle').textContent = title; $('mBody').textContent = body; $('mGo').textContent = go;
+  $('modal').classList.remove('hidden'); $('mKeep').focus();
+  return new Promise(r => { modalDone = r; });
+}
+function closeModal(v) { $('modal').classList.add('hidden'); if (modalDone) { modalDone(v); modalDone = null; } }
+$('mKeep').onclick = () => closeModal(false);
+$('mGo').onclick = () => closeModal(true);
+const whatEdit = why => !why ? 'the last edit' : why.startsWith('start over') ? 'starting over' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
+async function landed(r, verb) {
+  stopPlay(); viewEnd = null;
+  tlDur = r.dur; showDur(); hideChunk(); await loadWave(); loadAlign();
+  showReport(await api(`/api/qc?id=${sec.id}`));
+  const i = r.passage ? sec.passages.findIndex(p => p.id === r.passage) : 0;
+  setPassage(Math.max(0, i));
+  markResume();
+  $('redoBtn').disabled = !r.can_redo;
+  say(tlDur ? `${verb}. The recording now ends at ${fmt(tlDur)}, in ${sec.passages[Math.max(0, i)].id} (marked "resume here"). Press Space to hear the end, R to carry on.`
+            : `${verb}. Nothing is recorded in this section now. Press Shift+U to bring it back.`);
+}
+function markResume() {
+  document.querySelectorAll('.resume').forEach(b => b.remove());
+  if (!tlDur) return;
+  const el = document.querySelectorAll('.passage')[curP];
+  if (el) { const b = document.createElement('span'); b.className = 'resume'; b.textContent = 'resume here'; el.appendChild(b); }
+}
+async function doUndo() {
+  const pk = await api(`/api/undo?id=${sec.id}&peek=1`, { method:'POST' });
+  if (!pk.why) { say('Nothing to undo.'); return; }
+  if (pk.removes > 5) {
+    const ok = await askModal(`Remove ${fmt(pk.removes)} of reading?`,
+      `Undo takes back ${whatEdit(pk.why)}, which removes ${fmt(pk.removes)} from the end of this section. ` +
+      `You can bring it back with Redo (Shift+U). To move your place in the script instead, use ↑ ↓.`,
+      `Remove ${fmt(pk.removes)}`);
+    if (!ok) { say('Kept. Nothing changed.'); return; }
+  }
+  const r = await api(`/api/undo?id=${sec.id}`, { method:'POST' });
+  await landed(r, `Undid ${whatEdit(r.done)}`);
+}
+async function doRedo() {
+  const r = await api(`/api/redo?id=${sec.id}`, { method:'POST' });
+  if (!r.done) { say('Nothing to redo.'); return; }
+  await landed(r, `Redid ${whatEdit(r.done)}`);
+}
+
+/* ================= screens ================= */
+async function home() {
+  if (mode === 'recording') await stopRec();
+  sec = null; $('home').classList.remove('hidden'); $('section').classList.add('hidden');
+  $('dock').classList.add('hidden'); $('homeBtn').classList.add('hidden'); setMode('idle'); say('');
+  $('clockLbl').textContent = 'book';
+  const b = await api('/api/book');
+  $('ttl').textContent = b.title; $('sub').textContent = `Audiobook booth · ${b.sections.length} sections`;
+  if (b.roomtone) { roomFloor = b.roomtone.floor_db; showRt(b.roomtone); }
+  const total = b.sections.reduce((a, s) => a + (s.dur || 0), 0);
+  $('clock').firstChild.nodeValue = fmt(total);
+  $('secs').innerHTML = b.sections.map(s => `<tr class="sec" data-id="${s.id}"><td class="id">${s.id}</td><td>${esc(s.title)}${s.stale ? ' <span class="st ready">script changed since recording</span>' : ''}</td>
+    <td class="n">${s.words.toLocaleString()}</td><td class="n">${fmt(s.est_seconds)}</td><td class="n">${s.dur ? fmt(s.dur) : ''}</td>
+    <td>${s.quality ? `<span class="dot ${s.quality}"></span>` : ''}</td><td>${stateLabel(s)}</td></tr>`).join('');
+  document.querySelectorAll('tr.sec').forEach(tr => tr.onclick = () => open(tr.dataset.id));
+}
+// plain-language status; the stored states stay as they are
+function stateLabel(s) {
+  if (s.state === 'recording') {
+    if (s.at_last && s.quality === 'good') return '<span class="st ready">Takes ready · mark done</span>';
+    return '<span class="st recording">In progress</span>';
+  }
+  const t = { not_started:'Not started', recorded:'Done ✓', reviewed:'Reviewed ✓', approved:'Approved ✓', mastered:'Mastered ✓' }[s.state] || s.state;
+  return `<span class="st ${s.state}">${t}</span>`;
+}
+async function open(id) {
+  const s = await api(`/api/section?id=${id}`);
+  stopPlay(); sec = s; tlDur = s.dur; viewEnd = null; ov = { dur:-1, peaks:[] };
+  $('home').classList.add('hidden'); $('section').classList.remove('hidden'); $('dock').classList.remove('hidden'); $('homeBtn').classList.remove('hidden');
+  $('ttl').textContent = s.title; $('sub').textContent = `${s.id} · ${s.passages.length} passages`; $('clockLbl').textContent = 'kept';
+  $('page').innerHTML = s.passages.map(p => `<div class="passage" data-id="${p.id}"><span class="pid">${p.id}</span>
+    ${(p.notes || []).length ? `<div class="note">${p.notes.map(esc).join(' · ')}</div>` : ''}${render(p.text)}</div>`).join('');
+  document.querySelectorAll('.passage').forEach((el, i) => el.onclick = () => { setPassage(i, false); showChunk(i); });
+  const at = s.passages.findIndex(p => p.id === s.state.passage);
+  setPassage(at >= 0 ? at : 0);
+  hideChunk(); aln = { starts:{}, words:[], pending:0 };
+  showDur(); setMode('idle'); await loadWave(); markResume(); loadAlign();
+  showReport(s.state.qc || (tlDur ? await api(`/api/qc?id=${id}`) : null));
+  say(tlDur ? `Resuming at ${fmt(tlDur)}. Press Space to hear where you stopped, R to record.` : 'Press R when ready.');
+}
+$('homeBtn').onclick = () => home();
+$('doneBtn').onclick = async () => {
+  if (mode === 'recording') await stopRec();
+  await api(`/api/state?id=${sec.id}`, { method:'POST', body: JSON.stringify({ state:'recorded' }) });
+  home();
+};
+$('finishSession').onclick = async () => { await api('/api/done', { method:'POST' }); document.body.innerHTML = '<main><h2>Booth closed. Everything is saved.</h2></main>'; };
+
+function showRt(v) { $('rtOut').className = 'rtline ' + v.level; $('rtOut').textContent = `${v.note} · ${v.at}`; }
+$('rtBtn').onclick = async () => {
+  if (ctx.state !== 'running') await ctx.resume();
+  rtCap = []; $('rtBtn').disabled = true;
+  for (let i = 10; i > 0; i--) { $('rtOut').className = 'rtline'; $('rtOut').textContent = `Stay silent… ${i}`; await new Promise(r => setTimeout(r, 1000)); }
+  const data = toI16(rtCap); rtCap = null; $('rtBtn').disabled = false;
+  const v = await api('/api/roomtone', { method:'POST', body:data.buffer });
+  roomFloor = v.floor_db; showRt(v);
+};
+
+window.addEventListener('beforeunload', e => { if (mode === 'recording') { e.preventDefault(); e.returnValue = ''; } });
+(async () => {
+  try { await mic(); } catch (e) { say('Microphone: ' + e.message); }
+  setMode('idle'); requestAnimationFrame(drawMeter);
+  await home();
+})();
+</script>
+</body>
+</html>
