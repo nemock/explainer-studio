@@ -41,6 +41,8 @@ def summary(book):
 def run(root, open_browser=True):
     book = Book(root)
     lock = threading.Lock()
+    from .align import Aligner
+    aligner = Aligner(book)
     html = (ASSETS / "audiobook_booth.html").read_text()
     worklet = (ASSETS / "audiobook_worklet.js").read_text()
     done = {"v": False}
@@ -109,6 +111,9 @@ def run(root, open_browser=True):
                                             "peaks": book.peaks(sid, t0, t1, int(self._q("n", 600)))})
                 if p == "/api/qc":
                     return self._send(200, book.qc(sid))
+                if p == "/api/align":
+                    with lock:
+                        return self._send(200, aligner.result(sid))
                 if p == "/api/pauses":
                     return self._send(200, {"candidates": book.pauses(sid, float(self._q("t")))})
                 return self._send(404, {"error": "not found"})
@@ -122,12 +127,15 @@ def run(root, open_browser=True):
                 with lock:
                     if p == "/api/seg/start":
                         seg = book.new_segment(sid, int(self._q("sr", SR)))
+                        aligner.open.add((sid, seg))
                         return self._send(200, {"seg": seg})
                     if p == "/api/seg/chunk":
                         d = book.append(sid, self._q("seg"), self._body())
                         return self._send(200, {"seg_dur": round(d, 3)})
                     if p == "/api/seg/stop":
                         dur = book.stop(sid, self._q("seg"))
+                        aligner.open.discard((sid, self._q("seg")))
+                        aligner.want(sid, [self._q("seg")])
                         q = book.qc(sid)
                         book.set_state(sid, qc=q)
                         return self._send(200, {"dur": dur, "qc": q})

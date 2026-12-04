@@ -130,6 +130,13 @@
   #moreMenu { position:absolute; right:0; bottom:54px; background:var(--panel); border:1px solid var(--line2); border-radius:12px; padding:6px; min-width:240px; box-shadow:0 20px 50px #000; }
   #moreMenu button { width:100%; justify-content:flex-start; border-color:transparent; background:transparent; }
   #moreMenu button:hover { background:var(--panel2); }
+  #chunk { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px; padding:10px 14px; border-radius:10px;
+           background:#0B1A22; border:1px solid #1D4A5E; font-size:14px; color:#CDEFFA; }
+  #chunk.cut { background:#21190B; border-color:#5E4718; color:#FFE2B0; }
+  #chunk .q { font-family:"Iowan Old Style", Georgia, serif; font-size:19px; color:#F3F6F9; }
+  #chunk .tip { font-size:12.5px; color:#9AA6B4; }
+  #chunk button { min-height:36px; padding:0 12px; font-size:13px; }
+  #chunk .x { margin-left:auto; }
   #help { color:#7D8996; font-size:12px; margin-top:10px; text-align:center; }
 </style>
 </head>
@@ -171,6 +178,7 @@
 <main id="section" class="hidden"><div id="page"></div></main>
 
 <div id="dock" class="hidden">
+  <div id="chunk" class="hidden"></div>
   <div id="report"><span class="verdict">No take yet</span></div>
   <div class="wavebox">
     <canvas id="wave" width="2400" height="192"></canvas>
@@ -203,6 +211,7 @@ let pending = [], chain = Promise.resolve(), cands = [], ci = 0, tlDur = 0;
 let player = null, liveSecs = 0, rtCap = null;
 let frames = [];                  // live: {t, db, pk} per ~85 ms block, last few seconds
 let peakHold = { db:-120, t:0 };
+let aln = { starts:{}, words:[], pending:0 }, headT = null, alnTimer = null, chunkI = null;
 let base = { t0:0, t1:0, peaks:[] }, livePk = [];   // waveform: server peaks + live peaks while recording
 
 const fmt = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
@@ -372,7 +381,7 @@ async function startRec() {
   if (ctx.state !== 'running') await ctx.resume();
   if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
   const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
-  seg = r.seg; pending = []; liveSecs = 0; livePk = [];
+  seg = r.seg; pending = []; liveSecs = 0; livePk = []; if ($('chunk').className !== 'cut') hideChunk();
   setMode('recording');
 }
 async function stopRec() {
@@ -381,7 +390,7 @@ async function stopRec() {
   flush(); await chain;
   const r = await api(`/api/seg/stop?id=${sec.id}&seg=${seg}`, { method:'POST' });
   seg = null; tlDur = r.dur; livePk = []; showDur(); setMode('idle'); showReport(r.qc); markResume(); $('redoBtn').disabled = true;
-  await loadWave();
+  await loadWave(); loadAlign();
 }
 
 /* ================= flub: pick a cut, pre-roll, punch in ================= */
@@ -393,9 +402,66 @@ async function flub() {
   if (!cands.length) { say('No pause found in the last 90 s. Use Undo, or read on.'); return; }
   setMode('cut'); drawWave(); cutHint();
 }
+// the words the reader said just before time t (from the on-device transcript)
+function wordsBefore(t, n = 7) {
+  const w = aln.words.filter(x => x[2] <= t + 0.05).slice(-n).map(x => x[0]);
+  return w.length ? '…' + w.join(' ') : '';
+}
 function cutHint() {
-  const c = cands[ci];
+  const c = cands[ci], wb = wordsBefore(c.t);
   say(`Cut ${ci + 1} of ${cands.length} at ${fmt(c.t)} · ${c.kind} pause · ${(tlDur - c.t).toFixed(1)} s back`);
+  const box = $('chunk'); box.className = 'cut'; chunkI = null;
+  box.innerHTML = `<span>Pick up after:</span> <span class="q">${wb ? esc(wb) : '(playing the last few seconds before the cut)'}</span>
+    <span class="tip"><kbd>Space</kbd> plays 2.5 s, then records by itself · <kbd>←</kbd> <kbd>→</kbd> earlier / later cut · <kbd>P</kbd> hear it again · <kbd>Esc</kbd> cancel</span>`;
+  if (!wb && aln.pending) say('Still transcribing the last take, so the words will show in a moment. Listen for where the voice stops.');
+  play(Math.max(0, c.t - 4), c.t).catch(() => {});
+}
+function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; }
+
+/* ================= chunks: where each passage starts in the recording ================= */
+async function loadAlign() {
+  if (!sec) return;
+  clearTimeout(alnTimer);
+  try { aln = await api(`/api/align?id=${sec.id}`); } catch (e) { return; }
+  if (chunkI != null) showChunk(chunkI);
+  if (aln.pending && sec) alnTimer = setTimeout(loadAlign, 4000);
+}
+function showChunk(i) {
+  if (mode !== 'idle') return;
+  const p = sec.passages[i], t = aln.starts[p.id], box = $('chunk');
+  chunkI = i; box.className = '';
+  if (t == null || t >= tlDur) {
+    headT = null;
+    box.innerHTML = (aln.pending
+      ? `<span>Finding where <b>${p.id}</b> starts in the recording…</span>`
+      : `<span><b>${p.id}</b> isn't in the recording yet.</span> <span class="tip">Read on to reach it, or use Undo / Start over.</span>`)
+      + `<button class="x" id="cX">Close</button>`;
+  } else {
+    headT = t;
+    box.innerHTML = `<span><b>${p.id}</b> starts at <b>${fmt(t)}</b> in the recording.</span>
+      <button id="cPlay">▶ Play from here</button><button id="cRec" class="primary">● Record from here</button>
+      <span class="tip">Record from here sets aside the ${fmt(tlDur - t)} after it (asks first; Undo brings it back).</span>
+      <button class="x" id="cX">Close</button>`;
+    $('cPlay').onclick = () => play(t, Math.min(tlDur, t + 20));
+    $('cRec').onclick = () => recordFrom(i);
+  }
+  $('cX').onclick = () => { hideChunk(); drawWave(); drawOverview(); };
+  drawWave(); drawOverview();
+}
+async function recordFrom(i) {
+  const p = sec.passages[i], t = aln.starts[p.id];
+  if (t == null || mode !== 'idle') return;
+  if (i === 0 || t < 0.5) { $('restartBtn').onclick(); return; }
+  const ok = await askModal(`Re-record from ${p.id}?`,
+    `This sets aside the ${fmt(tlDur - t)} recorded after the start of ${p.id}, plays a short lead-in, and starts recording. ` +
+    `Nothing is deleted: Undo (U) brings it back. If you have already recorded the new take, press U twice: once for the new take, once for the rest.`, `Record from ${p.id}`);
+  if (!ok) { say('Kept. Nothing changed.'); return; }
+  // cut in the pause just before the passage's first word, keeping that pause's length
+  const r = await api(`/api/pauses?id=${sec.id}&t=${t + 0.35}`);
+  const c = r.candidates.find(x => x.t <= t + 0.05) || { t: Math.max(0, t - 0.2), len: 0.4, kind: 'sentence' };
+  hideChunk(); setPassage(i, false);
+  cands = [c]; ci = 0;
+  await punchIn();
 }
 async function play(t0, t1, onend) {
   if (player) { try { player.stop(); } catch (e) {} player = null; }
@@ -408,7 +474,7 @@ async function play(t0, t1, onend) {
 }
 async function punchIn() {
   const c = cands[ci];
-  setMode('preroll');
+  setMode('preroll'); hideChunk();
   const r = await api(`/api/punch?id=${sec.id}`, { method:'POST', body: JSON.stringify({ t:c.t, len:c.len }) });
   tlDur = r.dur; showDur(); await loadWave();
   say('Pre-roll… read on from the cut.');
@@ -484,6 +550,7 @@ function drawWave() {
     g.fillStyle = '#ef4f5626'; g.fillRect(x(cands[ci].t), 0, W - x(cands[ci].t), H);
     cands.forEach((c, k) => { if (x(c.t) < 0) return; g.fillStyle = k === ci ? '#e6b450' : '#e6b45066'; g.fillRect(x(c.t) - (k === ci ? 4 : 1.5), 0, k === ci ? 8 : 3, H); });
   }
+  if (headT != null && mode === 'idle' && x(headT) >= 0) { g.fillStyle = '#4CC9F0'; g.shadowColor = '#4CC9F0'; g.shadowBlur = 12; g.fillRect(x(headT) - 2, 0, 4, H); g.shadowBlur = 0; }
   if (!base.peaks.length && mode !== 'recording') { g.fillStyle = '#7D8996'; g.font = '30px Inter, -apple-system, sans-serif'; g.fillText('Nothing recorded in this section yet. Press Space to start.', 30, mid + 10); }
 }
 async function drawOverview() {
@@ -495,6 +562,7 @@ async function drawOverview() {
   r.peaks.forEach((p, i) => { const h = dbh(p) * H * .9; g.fillStyle = '#25506A'; g.fillRect(i * w, H / 2 - h / 2, Math.max(1, w), Math.max(1, h)); });
   const a = Math.max(0, tlDur - SPAN) / tlDur * W;
   g.fillStyle = '#4CC9F01F'; g.fillRect(a, 0, W - a, H); g.fillStyle = '#4CC9F0'; g.fillRect(a, 0, 3, H);
+  if (headT != null) { const hx = headT / tlDur * W; g.fillStyle = '#E6EBF1'; g.fillRect(hx - 3, 0, 6, H); }
 }
 
 /* ================= modes, keys ================= */
@@ -524,7 +592,7 @@ document.addEventListener('keydown', async e => {
     else if (k === 'f' || k === 'F') { e.preventDefault(); await flub(); }
     else if (mode === 'cut' && k === 'ArrowLeft') { e.preventDefault(); ci = Math.min(cands.length - 1, ci + 1); cutHint(); drawWave(); }
     else if (mode === 'cut' && k === 'ArrowRight') { e.preventDefault(); ci = Math.max(0, ci - 1); cutHint(); drawWave(); }
-    else if (k === 'Escape') { if (player) { try { player.stop(); } catch (x) {} } if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); drawWave(); } }
+    else if (k === 'Escape') { if (player) { try { player.stop(); } catch (x) {} } if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); hideChunk(); drawWave(); } else if (chunkI != null) { hideChunk(); drawWave(); drawOverview(); } }
     else if ((k === 'p' || k === 'P') && (mode === 'idle' || mode === 'cut')) {
       e.preventDefault();
       if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t); else play(Math.max(0, tlDur - 8), tlDur);
@@ -553,7 +621,7 @@ $('restartBtn').onclick = async () => {
   }
   const r = await api(`/api/restart?id=${sec.id}`, { method:'POST' });
   tlDur = r.dur; showDur(); base = { t0:0, t1:0, peaks:[] }; await loadWave(); drawWave();
-  setPassage(0); markResume(); showReport(null); $('redoBtn').disabled = true;
+  setPassage(0); markResume(); showReport(null); $('redoBtn').disabled = true; hideChunk(); loadAlign();
   say('Starting from the top. Press Space when ready.');
 };
 
@@ -572,7 +640,7 @@ $('mKeep').onclick = () => closeModal(false);
 $('mGo').onclick = () => closeModal(true);
 const whatEdit = why => !why ? 'the last edit' : why.startsWith('start over') ? 'starting over' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
 async function landed(r, verb) {
-  tlDur = r.dur; showDur(); await loadWave();
+  tlDur = r.dur; showDur(); hideChunk(); await loadWave(); loadAlign();
   showReport(await api(`/api/qc?id=${sec.id}`));
   const i = r.passage ? sec.passages.findIndex(p => p.id === r.passage) : 0;
   setPassage(Math.max(0, i));
@@ -638,10 +706,11 @@ async function open(id) {
   $('ttl').textContent = s.title; $('sub').textContent = `${s.id} · ${s.passages.length} passages`; $('clockLbl').textContent = 'kept';
   $('page').innerHTML = s.passages.map(p => `<div class="passage" data-id="${p.id}"><span class="pid">${p.id}</span>
     ${(p.notes || []).length ? `<div class="note">${p.notes.map(esc).join(' · ')}</div>` : ''}${render(p.text)}</div>`).join('');
-  document.querySelectorAll('.passage').forEach((el, i) => el.onclick = () => setPassage(i, false));
+  document.querySelectorAll('.passage').forEach((el, i) => el.onclick = () => { setPassage(i, false); showChunk(i); });
   const at = s.passages.findIndex(p => p.id === s.state.passage);
   setPassage(at >= 0 ? at : 0);
-  showDur(); setMode('idle'); await loadWave(); markResume();
+  hideChunk(); aln = { starts:{}, words:[], pending:0 };
+  showDur(); setMode('idle'); await loadWave(); markResume(); loadAlign();
   showReport(s.state.qc || (tlDur ? await api(`/api/qc?id=${id}`) : null));
   say(tlDur ? `Resuming at ${fmt(tlDur)}. Press P to hear where you stopped.` : 'Press Space when ready.');
 }
