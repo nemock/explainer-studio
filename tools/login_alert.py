@@ -52,6 +52,11 @@ LOGIN_CMD = "claude auth login"
 TOKEN_FILE = Path(os.environ.get("CLAUDE_HEADLESS_TOKEN_FILE")
                   or Path.home() / ".claude-headless-token")
 MINT_CMD = "claude setup-token"
+# Sources that run on the operator's own keychain login, not the token above: the token
+# does not bring up the Claude in Chrome tools (tested 2026-12-04), so a `--chrome`
+# worker cannot use it. When one of these is logged out, the fix is `claude auth login`
+# even while the token is set up.
+KEYCHAIN_SOURCES = {"Shorts card"}
 # Prompts for the token instead of reading the clipboard: copying a `pbpaste > …` line
 # overwrites the token on the clipboard, which is how the first save stored the command.
 SAVE_CMD = ("read -rs \"T?Paste the token, then Return: \" && printf '%s' \"$T\" > "
@@ -276,9 +281,16 @@ def _write_page(st):
                     f'<button class="copy" data-for="c{i}" type="button">Copy</button></div>')
         retry = ("That's all. The watchers retry on their own within about 30 minutes, "
                  "and this page turns green when the next job gets through.")
-        if headless_token():
+        srcs = set((st.get("sources") or {}).keys())
+        token_hit = bool(srcs - KEYCHAIN_SOURCES) or not srcs
+        keychain_hit = bool(srcs & KEYCHAIN_SOURCES)
+        if headless_token() and token_hit:
             # The unattended jobs run on their own token (~/.claude-headless-token), so a
             # failure means THAT token lapsed; logging in again would not fix them.
+            also = (f"""
+    <li><div>{e(", ".join(sorted(srcs & KEYCHAIN_SOURCES)))} uses your own login instead
+      (the token can't drive Chrome), so sign that in too:
+      {cmd(LOGIN_CMD, 3)}</div></li>""" if keychain_hit else "")
             body = f"""
   <h2>To fix it</h2>
   <ol class="steps">
@@ -287,7 +299,7 @@ def _write_page(st):
       sign in when the browser opens, and copy the token it prints:
       {cmd(MINT_CMD, 1)}</div></li>
     <li><div>Save it where the jobs read it:
-      {cmd(SAVE_CMD, 2)}</div></li>
+      {cmd(SAVE_CMD, 2)}</div></li>{also}
     <li><div>{retry}</div></li>
   </ol>"""
         else:
