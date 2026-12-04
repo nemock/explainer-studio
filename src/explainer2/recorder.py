@@ -32,6 +32,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from .media import scriptguard
+from . import audiofeedback
 
 ASSETS = Path(__file__).parent / "assets"
 WPM = 150                    # matches the client + script-playbook read-rate math
@@ -191,28 +192,29 @@ def _expected_s(text):
     return max(1, round(w / WPM * 60))
 
 
-def _qc(text, probe):
-    """Turn raw stats into a verdict the operator can act on while still in the chair.
-    Thresholds are deliberately forgiving — amber is 'glance at it', red is 'retake'."""
+def _qc(text, path, room_db=None):
+    """Turn a take into a verdict the operator can act on while still in the chair.
+    Level, clipping and room noise come from audiofeedback (hum-filtered, voiced-frame
+    level, room judged after the real narration cleanup); length is checked here.
+    Amber is 'glance at it', red is 'retake'."""
+    probe = _probe_wav(path)
     if not probe:
         return None
-    notes, level = [], "good"
+    try:
+        a = audiofeedback.analyze(path, room_db)
+    except Exception as e:                     # never let analysis break the booth
+        a = {"level": "good", "notes": [], "analysis_error": str(e)[:200]}
+    notes, level = list(a.get("notes", [])), a.get("level", "good")
     exp = _expected_s(text)
-    peak, mean, dur = probe.get("peak_db"), probe.get("mean_db"), probe.get("dur_s", 0)
-    if peak is not None and peak > -0.5:
-        notes.append(f"hot — peak {peak:g} dB (clipping risk)"); level = "bad"
-    elif peak is not None and peak > -2.0:
-        notes.append(f"near-hot — peak {peak:g} dB"); level = "warn"
-    if mean is not None and mean < -34:
-        notes.append(f"quiet — mean {mean:g} dB (raise input gain)")
-        level = "warn" if level == "good" else level
+    dur = probe.get("dur_s", 0)
     if dur and exp and dur > exp * 1.6:
-        notes.append(f"long — {dur:g}s vs ~{exp}s expected")
+        notes.append(f"long: {dur:g}s vs ~{exp}s expected")
         level = "warn" if level == "good" else level
     elif dur and exp and dur < exp * 0.5:
-        notes.append(f"short — {dur:g}s vs ~{exp}s expected (false start?)")
+        notes.append(f"short: {dur:g}s vs ~{exp}s expected (false start?)")
         level = "warn" if level == "good" else level
-    return {**probe, "expected_s": exp, "level": level, "notes": notes}
+    return {**probe, **{k: v for k, v in a.items() if k not in ("level", "notes")},
+            "expected_s": exp, "level": level, "notes": notes}
 
 
 def _render_active():
@@ -361,7 +363,7 @@ def run(proj, open_browser=True):
         if hit and hit[0] == mt and not force:
             return hit[1]
         c = card(sid)
-        q = _qc(c["text"] if c else "", _probe_wav(f))
+        q = _qc(c["text"] if c else "", f, roomtone.get("floor_db"))
         qc_cache[st] = (mt, q)
         return q
 
@@ -491,27 +493,18 @@ def run(proj, open_browser=True):
 
     def backfill():
         """Analyze takes that already exist (resumed session): QC sync, drift queued."""
+        rt = vdir / "roomtone.wav"
+        if rt.exists():                        # first, so take QC can use the room floor
+            roomtone.update(_roomtone_verdict(rt))
         for s in list(cur["segs"]):
             if recorded(s["id"]):
                 qc_for(s["id"])
                 st = cur["stem"][s["id"]]
                 if st not in drift_state:
                     drift_enqueue(s["id"])
-        rt = vdir / "roomtone.wav"
-        if rt.exists():
-            roomtone.update(_roomtone_verdict(_probe_wav(rt)))
 
-    def _roomtone_verdict(probe):
-        if not probe or probe.get("mean_db") is None:
-            return {"level": "unknown", "notes": ["analysis failed"]}
-        mean = probe["mean_db"]
-        if mean < -55:
-            return {**probe, "level": "good", "notes": [f"quiet room ({mean:g} dB floor)"]}
-        if mean < -45:
-            return {**probe, "level": "warn",
-                    "notes": [f"audible noise floor ({mean:g} dB) — fan/HVAC? OK but not ideal"]}
-        return {**probe, "level": "bad",
-                "notes": [f"noisy room ({mean:g} dB) — find the source before recording"]}
+    def _roomtone_verdict(path):
+        return {**(_probe_wav(path) or {}), **audiofeedback.roomtone_verdict(path)}
 
     threading.Thread(target=backfill, daemon=True).start()
 
@@ -801,7 +794,8 @@ def run(proj, open_browser=True):
                 tmp.unlink(missing_ok=True)
                 if r.returncode == 0 and out.exists():
                     roomtone.clear()
-                    roomtone.update(_roomtone_verdict(_probe_wav(out)))
+                    roomtone.update(_roomtone_verdict(out))
+                    qc_cache.clear()           # takes are judged against the room
                     self._send(200, json.dumps(roomtone))
                 else:
                     self._send(500, json.dumps({"level": "unknown"}))
