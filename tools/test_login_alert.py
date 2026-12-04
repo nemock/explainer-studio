@@ -148,6 +148,18 @@ check(la.MINT_CMD in page and "claude-headless-token" in page,
       "with a dedicated token, the page says to make a new token, not to log in")
 la.clear("test")
 
+# 2026-12-04: the Shorts card worker runs on the keychain login (the token can't drive
+# Chrome), so its logout is fixed by `claude auth login` even with a token set up.
+la.raise_alert("Shorts card", "Failed to authenticate")
+page = la.PAGE.read_text()
+check(la.LOGIN_CMD in page and la.MINT_CMD not in page,
+      "a keychain-only incident says log in, not make a token")
+la.raise_alert("Publish (x)", "Failed to authenticate")
+page = la.PAGE.read_text()
+check(la.LOGIN_CMD in page and la.MINT_CMD in page,
+      "a mixed incident gives both fixes")
+la.clear("test")
+
 # The watcher's publish run gets that env.
 proj = TMP / "proj"
 (proj / "work").mkdir(parents=True)
