@@ -22,8 +22,8 @@ import soundfile as sf
 from .media import cleanup
 
 FRAME_S = 0.05
-CLEAN_GOOD = -55.0    # room after cleanup at or below this: not noticeable in a -14 LUFS video
-CLEAN_BAD = -45.0     # above this the hiss is plainly audible between phrases
+CLEAN_GOOD = -48.0    # room after cleanup at or below this: not noticeable in a -14 LUFS video
+CLEAN_BAD = -40.0     # above this the hiss is plainly audible between phrases
 
 
 def hum_filter(x, sr):
@@ -89,11 +89,17 @@ def cleaned_floor(path):
         if r.returncode or not out.exists():
             return None
         y, sr = _read(out)
-    w = sr // 2
-    if len(y) < 2 * w:
+    # the room is what's left in the pauses: frames well below the cleaned voice. A dense
+    # take with under half a second of pause can't be judged here (its quietest moment is
+    # still voice), so it returns None and the verdict falls back to voice-above-room.
+    d = frame_db(y, sr)
+    if not len(d):
         return None
-    win = [float(np.sqrt(np.mean(y[i:i + w].astype(np.float64) ** 2))) for i in range(0, len(y) - w, w // 4)]
-    return float(20 * np.log10(max(min(win), 1e-9)))
+    voice = float(np.percentile(d, 90))
+    gaps = d[d < voice - 25]
+    if len(gaps) < int(0.5 / FRAME_S):
+        return None
+    return float(np.median(gaps))
 
 
 def analyze(path, room_db=None):
@@ -118,15 +124,18 @@ def analyze(path, room_db=None):
     above = speech - room
     after = cleaned_floor(path)
     notes, level = [], "good"
-    if clips or peak > -1.0:
-        level = "bad"; notes.append(f"clipping (peak {peak:.1f} dB); turn the gain down a touch")
-    elif peak > -3.0:
-        level = "warn"; notes.append(f"hot peaks ({peak:.1f} dB)")
+    if clips:
+        level = "bad"; notes.append(f"clipping ({clips} samples at full scale); turn the gain down a touch")
+    elif peak > -1.0:      # the cleanup's limiter (-1.5 dB true peak) handles anything below this
+        level = "warn"; notes.append(f"very hot peaks ({peak:.1f} dB), close to clipping")
     if after is not None and after > CLEAN_BAD:
         level = "bad"; notes.append(f"room noise audible after cleanup ({after:.0f} dB); get closer or find the noise")
     elif after is not None and after > CLEAN_GOOD:
         level = "warn" if level == "good" else level
         notes.append(f"faint room noise after cleanup ({after:.0f} dB)")
+    if after is None and above < 20:             # no pause to judge the cleaned room by
+        level = "warn" if level == "good" else level
+        notes.append(f"voice only {above:.0f} dB above the room")
     if speech < -50:
         level = "warn" if level == "good" else level
         notes.append(f"very quiet voice ({speech:.0f} dB); right mic selected?")
