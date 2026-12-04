@@ -16,7 +16,9 @@
   header h1 { font-size:17px; margin:0; font-weight:800; flex:1; min-width:0;
     overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #progress { font-size:13px; opacity:.85; white-space:nowrap; }
-  #meter { width:150px; height:32px; background:#0d1430; border:1px solid var(--line);
+  #lvl { font-size:12px; font-weight:700; white-space:nowrap; min-width:150px; }
+  #lvl.good { color:#3ddc84; } #lvl.warn { color:var(--warn); } #lvl.bad { color:var(--red); }
+  #meter { width:240px; height:32px; background:#0d1430; border:1px solid var(--line);
     border-radius:8px; }
   #micSel { max-width:170px; font:inherit; font-size:12px; background:#0d1430;
     color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
@@ -168,7 +170,8 @@
 <header>
   <h1>🎙️ {{TITLE}}</h1>
   <select id="micSel" title="Microphone"><option>mic…</option></select>
-  <canvas id="meter" width="150" height="32" title="Input level"></canvas>
+  <canvas id="meter" width="480" height="64" title="Input level: green band is where your loud words should land; the white tick is your room-tone floor"></canvas>
+  <span id="lvl" title="Live voice level and how far your voice sits above the room (hum filtered, like the cleanup)">–</span>
   <button class="hbtn" id="rtBtn" title="3-second room-tone / noise-floor check">🎚 Room tone</button>
   <div id="progress">0 / 0</div>
   <button class="hbtn" id="reloadBtn" title="Re-read script.json from disk">↻ Reload</button>
@@ -254,6 +257,7 @@
 <script>
 let segs = [], stream = null, rec = null, chunks = [], activeId = null, savingId = null;
 let audioCtx = null, analyser = null, meterRAF = 0;
+let rawAn = null, voiceAn = null, lv = { frames: [], hold: -120, holdT: 0, clipT: 0 };
 let view = 'list', fIdx = 0, cdTimer = null, editingId = null, recT0 = 0, recTick = null;
 let focusEntered = false, session = {}, slideCache = {}, contAudio = null, rtBusy = false;
 let pendingAdvance = false;   // Enter mid-record = stop + keep + auto-advance once saved
@@ -270,12 +274,25 @@ const fmtT = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2
 /* ---------------- mic + meters ---------------- */
 async function acquire(deviceId) {
   if (stream) stream.getTracks().forEach(t => t.stop());
-  const c = deviceId ? { audio: { deviceId: { exact: deviceId } } } : { audio: true };
-  stream = await navigator.mediaDevices.getUserMedia(c);
+  // raw capture: the browser's echo cancellation, noise suppression and auto gain pump
+  // the level and gate the room between words; the cleanup chain does this job properly
+  const audio = { echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1 };
+  if (deviceId) audio.deviceId = { exact: deviceId };
+  stream = await navigator.mediaDevices.getUserMedia({ audio });
   if (!audioCtx) audioCtx = new AudioContext();
   analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
-  audioCtx.createMediaStreamSource(stream).connect(analyser);
+  const src = audioCtx.createMediaStreamSource(stream);
+  src.connect(analyser);
+  // metering: raw path for peaks/clipping, filtered path (90 Hz high-pass + 60/120/180 Hz
+  // notches, the same hum removal the analysis uses) for voice level and room distance
+  rawAn = audioCtx.createAnalyser(); rawAn.fftSize = 2048; src.connect(rawAn);
+  voiceAn = audioCtx.createAnalyser(); voiceAn.fftSize = 2048;
+  let last = src;
+  for (const [type, f, q] of [['highpass', 90, 0.54], ['highpass', 90, 1.31], ['notch', 60, 30], ['notch', 120, 30], ['notch', 180, 30]]) {
+    const b = audioCtx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; last.connect(b); last = b;
+  }
+  last.connect(voiceAn);
   await listMics();
 }
 async function ensureMic() {
@@ -310,26 +327,52 @@ function rms() {
   return Math.sqrt(s / buf.length);
 }
 
+// Live level: dB bar from -60 to 0 with the target band (-18 to -6 dB for loud words),
+// a peak-hold tick, a clip latch, and the room-tone floor. Readout: voice level (power
+// mean of voiced frames over the last 3 s) and how far it sits above the room.
+const LV_MIN = -60;
+function levelStats() {
+  const now = performance.now() / 1000;
+  const a = new Float32Array(rawAn.fftSize); rawAn.getFloatTimeDomainData(a);
+  let pk = 0; for (let i = 0; i < a.length; i++) pk = Math.max(pk, Math.abs(a[i]));
+  const pkDb = 20 * Math.log10(pk + 1e-9);
+  const b = new Float32Array(voiceAn.fftSize); voiceAn.getFloatTimeDomainData(b);
+  let ss = 0; for (let i = 0; i < b.length; i++) ss += b[i] * b[i];
+  const db = 10 * Math.log10(ss / b.length + 1e-12);
+  lv.frames.push({ t: now, db }); while (lv.frames.length && lv.frames[0].t < now - 3) lv.frames.shift();
+  if (pkDb > lv.hold || now - lv.holdT > 1.5) { lv.hold = pkDb; lv.holdT = now; }
+  if (pkDb > -1) lv.clipT = now;
+  const room = session.roomtone && session.roomtone.floor_db != null ? session.roomtone.floor_db : null;
+  const thr = Math.max((room != null ? room : -70) + 15, -55);
+  const vo = lv.frames.filter(f => f.db > thr);
+  const speech = vo.length >= 4 ? 10 * Math.log10(vo.reduce((s, f) => s + 10 ** (f.db / 10), 0) / vo.length) : null;
+  return { now, pkDb, db, room, speech, clip: now - lv.clipT < 2 };
+}
 function drawMeter() {
-  const c = $('meter'), g = c.getContext('2d');
-  g.clearRect(0, 0, c.width, c.height);
-  if (analyser && activeId !== null) {                    // scope while recording
-    const buf = new Uint8Array(analyser.frequencyBinCount);
-    analyser.getByteTimeDomainData(buf);
-    g.strokeStyle = '#ff7a59'; g.lineWidth = 2; g.beginPath();
-    for (let i = 0; i < buf.length; i++) {
-      const x = i / buf.length * c.width, y = (buf[i] / 255) * c.height;
-      i ? g.lineTo(x, y) : g.moveTo(x, y);
+  const c = $('meter'), g = c.getContext('2d'), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  if (rawAn && voiceAn) {
+    const st = levelStats(), x = d => Math.max(0, Math.min(1, (d - LV_MIN) / -LV_MIN)) * W;
+    g.fillStyle = '#15204a'; g.fillRect(x(-18), 0, x(-6) - x(-18), H);          // target band
+    const bar = Math.max(st.pkDb, LV_MIN);
+    g.fillStyle = st.pkDb > -1 ? '#ff4d5e' : st.pkDb > -6 ? '#ffd166' : '#3ddc84';
+    g.fillRect(0, H * 0.3, x(bar), H * 0.4);
+    g.fillStyle = '#e8ecff'; g.fillRect(x(lv.hold) - 2, H * 0.15, 4, H * 0.7);     // peak hold
+    if (st.room != null) { g.fillStyle = '#ffffffaa'; g.fillRect(x(st.room) - 1, 0, 3, H); }
+    if (st.clip) { g.fillStyle = '#ff4d5e'; g.fillRect(W - 14, 0, 14, H); }
+    g.fillStyle = '#7f8bb3'; g.font = '16px sans-serif';
+    [-48, -36, -24, -12].forEach(d => g.fillText(String(d), x(d) - 12, H - 2));
+    const el = $('lvl');
+    if (st.clip) { el.textContent = 'CLIP: gain down a touch'; el.className = 'bad'; }
+    else if (st.speech == null) { el.textContent = st.room == null ? 'run a room-tone check' : 'listening…'; el.className = ''; }
+    else {
+      const above = st.room != null ? st.speech - st.room : null;
+      el.textContent = `voice ${st.speech.toFixed(0)} dB` + (above != null ? ` · ${above.toFixed(0)} dB above room` : '');
+      el.className = above != null && above < 20 ? 'bad' : above != null && above < 28 ? 'warn' : 'good';
     }
-    g.stroke();
-  } else if (analyser) {                                  // calibration bar otherwise
-    const level = Math.min(1, rms() * 3.2);
-    g.fillStyle = level > 0.85 ? '#ff4d5e' : (level > 0.6 ? '#ffd166' : '#3ddc84');
-    g.fillRect(2, c.height / 2 - 5, (c.width - 4) * level, 10);
-    g.strokeStyle = '#20284a'; g.strokeRect(1, c.height / 2 - 6, c.width - 2, 12);
   } else {
     g.strokeStyle = '#20284a'; g.beginPath();
-    g.moveTo(0, c.height / 2); g.lineTo(c.width, c.height / 2); g.stroke();
+    g.moveTo(0, H / 2); g.lineTo(W, H / 2); g.stroke();
   }
   drawBigWave();
   meterRAF = requestAnimationFrame(drawMeter);
@@ -357,10 +400,11 @@ function drawBigWave() {
 function qcChip(s) {
   if (!s.recorded || !s.qc) return '';
   const q = s.qc;
-  if (q.level === 'good') return `<span class="chip good" title="peak ${q.peak_db} dB · mean ${q.mean_db} dB · ${q.dur_s}s">✓ audio</span>`;
+  const tip = `voice ${q.speech_db ?? '?'} dB · peak ${q.peak_db} dB · ${q.above_room_db ?? '?'} dB above room · room after cleanup ${q.clean_floor_db ?? '?'} dB · ${q.dur_s}s`;
+  if (q.level === 'good') return `<span class="chip good" title="${tip}">✓ audio</span>`;
   const cls = q.level === 'bad' ? 'bad' : 'warn';
   const icon = q.level === 'bad' ? '⛔' : '⚠';
-  return `<span class="chip ${cls}" title="${(q.notes || []).join(' · ')}">${icon} ${(q.notes[0] || 'check audio')}</span>`;
+  return `<span class="chip ${cls}" title="${(q.notes || []).join(' · ')} — ${tip}">${icon} ${(q.notes[0] || 'check audio')}</span>`;
 }
 function driftChip(s) {
   if (!s.recorded || !session.drift_enabled) return '';
