@@ -117,7 +117,7 @@
   #report .notes { flex-basis:100%; font-size:12.5px; color:#9AA6B4; }
   #report .sec { margin-left:auto; font-size:12px; color:#7D8996; }
   .wavebox { margin-top:10px; border-radius:10px; background:#0D1116; border:1px solid var(--line); overflow:hidden; }
-  #wave { width:100%; height:96px; display:block; }
+  #wave { width:100%; height:96px; display:block; cursor:text; }
   #overview { width:100%; height:20px; display:block; cursor:pointer; border-top:1px solid var(--line); }
   .controls { display:flex; gap:10px; margin-top:12px; align-items:center; }
   .controls .mid { flex:1; display:flex; justify-content:center; }
@@ -182,7 +182,7 @@
   <div id="report"><span class="verdict">No take yet</span></div>
   <div class="wavebox">
     <canvas id="wave" width="2400" height="192"></canvas>
-    <canvas id="overview" width="2400" height="40" title="Whole section; the bright window is the last 30 s"></canvas>
+    <canvas id="overview" width="2400" height="40" title="Whole section. The bright window is what the waveform above shows; click to put the cursor there."></canvas>
   </div>
   <div class="controls">
     <button id="flubBtn">Flub <kbd>F</kbd></button>
@@ -212,9 +212,12 @@ let player = null, liveSecs = 0, rtCap = null;
 let frames = [];                  // live: {t, db, pk} per ~85 ms block, last few seconds
 let peakHold = { db:-120, t:0 };
 let aln = { starts:{}, words:[], pending:0 }, headT = null, alnTimer = null, chunkI = null;
+let viewEnd = null, playTok = 0, playAt = null, srcs = [], waveBusy = false, curBar = null, markRects = [], wheelT = null;
+let ov = { dur:-1, peaks:[] };   // overview peaks, refetched after every edit
 let base = { t0:0, t1:0, peaks:[] }, livePk = [];   // waveform: server peaks + live peaks while recording
 
 const fmt = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
+const fmt1 = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${(s%60).toFixed(1).padStart(4,'0')}`; };
 const say = t => { $('msg').textContent = t || ''; };
 const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 async function api(path, opts) {
@@ -378,6 +381,8 @@ function showReport(q) {
 
 /* ================= recording ================= */
 async function startRec() {
+  if (playAt) stopPlay();
+  viewEnd = null;
   if (ctx.state !== 'running') await ctx.resume();
   if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
   const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
@@ -397,6 +402,8 @@ async function stopRec() {
 async function flub() {
   if (mode === 'recording') await stopRec();
   if (mode !== 'idle') return;
+  stopPlay();
+  if (viewEnd != null) { viewEnd = null; await loadWave(); }
   const r = await api(`/api/pauses?id=${sec.id}&t=${tlDur}`);
   cands = r.candidates; ci = 0;
   if (!cands.length) { say('No pause found in the last 90 s. Use Undo, or read on.'); return; }
@@ -416,7 +423,7 @@ function cutHint() {
   if (!wb && aln.pending) say('Still transcribing the last take, so the words will show in a moment. Listen for where the voice stops.');
   play(Math.max(0, c.t - 4), c.t).catch(() => {});
 }
-function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; }
+function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; curBar = null; setPlayLbl(); }
 
 /* ================= chunks: where each passage starts in the recording ================= */
 async function loadAlign() {
@@ -424,12 +431,14 @@ async function loadAlign() {
   clearTimeout(alnTimer);
   try { aln = await api(`/api/align?id=${sec.id}`); } catch (e) { return; }
   if (chunkI != null) showChunk(chunkI);
+  else if (curBar === 'cursor' && headT != null) showCursor(headT, true);
+  else { drawWave(); drawOverview(); }
   if (aln.pending && sec) alnTimer = setTimeout(loadAlign, 4000);
 }
 function showChunk(i) {
   if (mode !== 'idle') return;
   const p = sec.passages[i], t = aln.starts[p.id], box = $('chunk');
-  chunkI = i; box.className = '';
+  chunkI = i; curBar = 'chunk'; box.className = '';
   if (t == null || t >= tlDur) {
     headT = null;
     box.innerHTML = (aln.pending
@@ -437,12 +446,12 @@ function showChunk(i) {
       : `<span><b>${p.id}</b> isn't in the recording yet.</span> <span class="tip">Read on to reach it, or use Undo / Start over.</span>`)
       + `<button class="x" id="cX">Close</button>`;
   } else {
-    headT = t;
+    headT = t; ensureVisible(t); setPlayLbl();
     box.innerHTML = `<span><b>${p.id}</b> starts at <b>${fmt(t)}</b> in the recording.</span>
-      <button id="cPlay">▶ Play from here</button><button id="cRec" class="primary">● Record from here</button>
+      <button id="cPlay">▶ Play from here <kbd>P</kbd></button><button id="cRec" class="primary">● Record from here</button>
       <span class="tip">Record from here sets aside the ${fmt(tlDur - t)} after it (asks first; Undo brings it back).</span>
       <button class="x" id="cX">Close</button>`;
-    $('cPlay').onclick = () => play(t, Math.min(tlDur, t + 20));
+    $('cPlay').onclick = () => togglePlay();
     $('cRec').onclick = () => recordFrom(i);
   }
   $('cX').onclick = () => { hideChunk(); drawWave(); drawOverview(); };
@@ -463,8 +472,116 @@ async function recordFrom(i) {
   cands = [c]; ci = 0;
   await punchIn();
 }
-async function play(t0, t1, onend) {
+/* ================= cursor: click the waveform, play or record from there ================= */
+function passageAt(t) {
+  let k = -1;
+  sec.passages.forEach((p, i) => { const s = aln.starts[p.id]; if (s != null && s <= t + 0.05) k = i; });
+  return k;
+}
+function ensureVisible(t) {
+  const [w0] = winT();
+  if (t >= w0 && t <= w0 + SPAN) return Promise.resolve();
+  viewEnd = Math.min(tlDur, t + SPAN * 0.6);
+  return loadWave();
+}
+function showCursor(t, quiet = false) {
+  if (mode !== 'idle' || !sec) return;
+  headT = t; chunkI = null; curBar = 'cursor'; setPlayLbl();
+  const k = passageAt(t), wb = wordsBefore(t, 8), box = $('chunk'), atEnd = t >= tlDur - 0.3;
+  if (!quiet) { ensureVisible(t); if (k >= 0 && k !== curP) setPassage(k, true); }
+  box.className = '';
+  box.innerHTML = `<span>Cursor at <b>${fmt1(t)}</b>${k >= 0 ? ` in <b>${sec.passages[k].id}</b>` : ''}</span>
+    ${wb ? `<span class="q">${esc(wb)}</span>` : ''}
+    <button id="cPlay">▶ Play from cursor <kbd>P</kbd></button>
+    <button id="cRec" class="primary">● Record from cursor</button>
+    <span class="tip">${atEnd ? 'This is the end of the recording, so recording just carries on.'
+      : `Records over the ${fmt(tlDur - t)} after the cursor (asks first; Undo brings it back).`}</span>
+    <button class="x" id="cX">Close</button>`;
+  $('cPlay').onclick = () => togglePlay();
+  $('cRec').onclick = () => recordFromCursor();
+  $('cX').onclick = () => { stopPlay(); hideChunk(); drawWave(); drawOverview(); };
+  drawWave(); drawOverview();
+}
+async function recordFromCursor() {
+  const t = headT;
+  if (t == null || mode !== 'idle') return;
+  stopPlay();
+  if (t >= tlDur - 0.3) { hideChunk(); viewEnd = null; await startRec(); say('Recording on from the end.'); return; }
+  if (t < 0.5) { $('restartBtn').onclick(); return; }
+  // cut in the pause at or just before the cursor, so the cut never lands mid-word
+  const r = await api(`/api/pauses?id=${sec.id}&t=${Math.min(tlDur, t + 0.6)}`);
+  let c = r.candidates.find(x => x.t <= t + 0.3), note = '';
+  if (!c || t - c.t > 1.5) {
+    // no real pause close by: cut in the gap between the two words nearest the cursor
+    let g = null;
+    for (let i = 0; i + 1 < aln.words.length; i++) {
+      const a = aln.words[i][2], b = aln.words[i + 1][1], m = (a + Math.max(a, b)) / 2;
+      if (!g || Math.abs(m - t) < Math.abs(g.t - t)) g = { t: m, len: Math.max(0.2, b - a), kind: 'word gap' };
+    }
+    if (g && Math.abs(g.t - t) <= 1.5) c = g;
+    else if (!c || t - c.t > 4) c = { t, len: 0.3, kind: 'cursor' };
+  }
+  if (c.kind === 'cursor') note = 'There is no pause or word gap near the cursor, so the cut is exactly at the cursor. ';
+  else if (Math.abs(t - c.t) > 0.15) note = `The cut moves ${(Math.abs(t - c.t)).toFixed(1)} s ${c.t < t ? 'back' : 'forward'} to the ${c.kind === 'word gap' ? 'gap between words' : 'pause'} nearest your cursor, so it doesn't land mid-word. `;
+  const ok = await askModal(`Re-record from ${fmt1(c.t)}?`,
+    note + `This sets aside the ${fmt(tlDur - c.t)} recorded after that point, plays a short lead-in, and starts recording. ` +
+    `Nothing is deleted: Undo (U) brings it back. If you have already recorded the new take, press U twice: once for the new take, once for the rest.`,
+    'Record from here');
+  if (!ok) { say('Kept. Nothing changed.'); return; }
+  const k = passageAt(c.t);
+  hideChunk(); if (k >= 0) setPassage(k, false);
+  cands = [c]; ci = 0; viewEnd = null;
+  await punchIn();
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const playPos = () => playAt ? playAt.t0 + Math.max(0, ctx.currentTime - playAt.c0) : null;
+function setPlayLbl() {
+  $('playBtn').innerHTML = (playAt ? '■ Stop' : headT != null ? '▶ Play from cursor' : 'Play last 8 s') + ' <kbd>P</kbd>';
+}
+function stopPlay() {
+  playTok++;
+  srcs.forEach(x => { try { x.stop(); } catch (e) {} }); srcs = [];
   if (player) { try { player.stop(); } catch (e) {} player = null; }
+  playAt = null; setPlayLbl();
+}
+function togglePlay() {
+  if (playAt || player) { stopPlay(); drawWave(); drawOverview(); return; }
+  playFrom(headT != null ? headT : Math.max(0, tlDur - 8));
+}
+async function fetchBuf(t0, t1) {
+  const b = await (await fetch(`/api/audio?id=${sec.id}&t0=${t0}&t1=${t1}`)).arrayBuffer();
+  return b.byteLength <= 44 ? null : ctx.decodeAudioData(b);
+}
+// plays from t to the end of the recording, 20 s at a time, back to back, with a moving playhead
+async function playFrom(t) {
+  stopPlay();
+  const tok = ++playTok, STEP = 20;
+  if (ctx.state !== 'running') await ctx.resume();
+  let cur = t, when = 0, next = fetchBuf(cur, Math.min(tlDur, cur + STEP));
+  while (cur < tlDur - 0.01) {
+    const ab = await next;
+    if (tok !== playTok || !ab) break;
+    if (!playAt) { when = ctx.currentTime + 0.03; playAt = { t0: t, c0: when }; setPlayLbl(); requestAnimationFrame(tickPlay); }
+    const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination); src.start(when); srcs.push(src);
+    when += ab.duration; cur = Math.min(tlDur, cur + STEP);
+    next = cur < tlDur - 0.01 ? fetchBuf(cur, Math.min(tlDur, cur + STEP)) : null;
+    while (tok === playTok && when - ctx.currentTime > 6) await sleep(200);   // keep only a few seconds queued
+  }
+  while (tok === playTok && playAt && ctx.currentTime < when) await sleep(100);
+  if (tok === playTok) { playAt = null; srcs = []; setPlayLbl(); drawWave(); drawOverview(); }
+}
+function tickPlay() {
+  if (!playAt) return;
+  const p = playPos(), [w0] = winT();
+  if ((p > w0 + SPAN - 1.5 || p < w0) && p < tlDur && !waveBusy) {
+    viewEnd = Math.min(tlDur, p + SPAN - 3);
+    waveBusy = true; loadWave().finally(() => { waveBusy = false; });
+  }
+  drawWave(); drawOverview();
+  requestAnimationFrame(tickPlay);
+}
+async function play(t0, t1, onend) {
+  stopPlay();
   const buf = await (await fetch(`/api/audio?id=${sec.id}&t0=${t0}&t1=${t1}`)).arrayBuffer();
   if (buf.byteLength <= 44) { onend && onend(); return; }
   const ab = await ctx.decodeAudioData(buf);
@@ -474,7 +591,7 @@ async function play(t0, t1, onend) {
 }
 async function punchIn() {
   const c = cands[ci];
-  setMode('preroll'); hideChunk();
+  setMode('preroll'); hideChunk(); viewEnd = null;
   const r = await api(`/api/punch?id=${sec.id}`, { method:'POST', body: JSON.stringify({ t:c.t, len:c.len }) });
   tlDur = r.dur; showDur(); await loadWave();
   say('Pre-roll… read on from the cut.');
@@ -520,17 +637,26 @@ function setPassage(i, scroll = true) {
 
 /* ================= waveform ================= */
 const SPAN = 30;
+// the 30 s the waveform shows: the end of the recording, unless you clicked or scrolled elsewhere
+function winT() {
+  if (mode === 'recording' || viewEnd == null) {
+    const end = mode === 'recording' ? tlDur + liveSecs : tlDur, t0 = Math.max(0, end - SPAN);
+    return [t0, t0 + SPAN];
+  }
+  const t1 = Math.min(tlDur, Math.max(viewEnd, Math.min(SPAN, tlDur))), t0 = Math.max(0, t1 - SPAN);
+  return [t0, t0 + SPAN];
+}
 async function loadWave() {
-  const t1 = tlDur, t0 = Math.max(0, t1 - SPAN);
-  base = t1 > 0 ? { t0, t1, ...(await api(`/api/peaks?id=${sec.id}&t0=${t0}&t1=${t1}&n=1200`)) } : { t0:0, t1:0, peaks:[] };
-  drawWave(); drawOverview();
+  const [t0] = winT(), t1 = Math.min(tlDur, t0 + SPAN);
+  base = t1 > t0 ? { t0, t1, ...(await api(`/api/peaks?id=${sec.id}&t0=${t0}&t1=${t1}&n=1200`)) } : { t0:0, t1:0, peaks:[] };
+  drawWave(); drawOverview(true);
 }
 const dbh = p => Math.max(0, (20 * Math.log10(Math.max(p, 1e-6)) + 60) / 60);   // log-scaled height, 0..1
 function drawWave() {
   const cv = $('wave'), g = cv.getContext('2d'), W = cv.width, H = cv.height, mid = H / 2;
   g.clearRect(0, 0, W, H);
   const end = mode === 'recording' ? tlDur + liveSecs : tlDur;
-  const t0 = Math.max(0, end - SPAN), x = t => (t - t0) / SPAN * W;
+  const [t0] = winT(), x = t => (t - t0) / SPAN * W;
   // grid
   g.strokeStyle = '#141A21'; g.lineWidth = 2;
   [-6, -12, -24].forEach(d => { const h = (d + 60) / 60 * mid * .95; g.beginPath(); g.moveTo(0, mid - h); g.lineTo(W, mid - h); g.moveTo(0, mid + h); g.lineTo(W, mid + h); g.stroke(); });
@@ -550,20 +676,74 @@ function drawWave() {
     g.fillStyle = '#ef4f5626'; g.fillRect(x(cands[ci].t), 0, W - x(cands[ci].t), H);
     cands.forEach((c, k) => { if (x(c.t) < 0) return; g.fillStyle = k === ci ? '#e6b450' : '#e6b45066'; g.fillRect(x(c.t) - (k === ci ? 4 : 1.5), 0, k === ci ? 8 : 3, H); });
   }
+  // chunk markers (where each passage starts, from the transcript); click a label to pick that chunk
+  markRects = [];
+  if (sec) {
+    g.font = '500 22px "JetBrains Mono", ui-monospace, monospace';
+    sec.passages.forEach((p, k) => {
+      const st = aln.starts[p.id];
+      if (st == null || st > tlDur + 0.01) return;
+      const xx = x(st), tw = g.measureText(p.id).width + 18;
+      if (xx + tw < 0 || xx > W) return;
+      const on = k === curP;
+      g.fillStyle = on ? '#4CC9F0AA' : '#8793A166'; g.fillRect(xx - 1, 0, 2, H);
+      g.fillStyle = on ? '#0B2230' : '#151B22'; g.fillRect(xx, H - 36, tw, 32);
+      g.fillStyle = on ? '#4CC9F0' : '#9AA6B4'; g.fillText(p.id, xx + 9, H - 13);
+      markRects.push({ k, x: xx, w: tw, y: H - 36 });
+    });
+  }
+  const pp = playPos();
+  if (pp != null && x(pp) >= 0 && x(pp) <= W) { g.fillStyle = '#F7F9FB'; g.fillRect(x(pp) - 1.5, 0, 3, H); }
   if (headT != null && mode === 'idle' && x(headT) >= 0) { g.fillStyle = '#4CC9F0'; g.shadowColor = '#4CC9F0'; g.shadowBlur = 12; g.fillRect(x(headT) - 2, 0, 4, H); g.shadowBlur = 0; }
   if (!base.peaks.length && mode !== 'recording') { g.fillStyle = '#7D8996'; g.font = '30px Inter, -apple-system, sans-serif'; g.fillText('Nothing recorded in this section yet. Press Space to start.', 30, mid + 10); }
 }
-async function drawOverview() {
+async function drawOverview(force = false) {
+  if (!sec) return;
+  if (tlDur > 0 && (force || ov.dur !== tlDur)) {
+    const r = await api(`/api/peaks?id=${sec.id}&t0=0&t1=${tlDur}&n=1200`);
+    ov = { dur: tlDur, peaks: r.peaks };
+  }
   const cv = $('overview'), g = cv.getContext('2d'), W = cv.width, H = cv.height;
   g.clearRect(0, 0, W, H);
-  if (tlDur <= 0) return;
-  const r = await api(`/api/peaks?id=${sec.id}&t0=0&t1=${tlDur}&n=1200`);
-  const w = W / r.peaks.length;
-  r.peaks.forEach((p, i) => { const h = dbh(p) * H * .9; g.fillStyle = '#25506A'; g.fillRect(i * w, H / 2 - h / 2, Math.max(1, w), Math.max(1, h)); });
-  const a = Math.max(0, tlDur - SPAN) / tlDur * W;
-  g.fillStyle = '#4CC9F01F'; g.fillRect(a, 0, W - a, H); g.fillStyle = '#4CC9F0'; g.fillRect(a, 0, 3, H);
-  if (headT != null) { const hx = headT / tlDur * W; g.fillStyle = '#E6EBF1'; g.fillRect(hx - 3, 0, 6, H); }
+  if (tlDur <= 0 || !ov.peaks.length) return;
+  const w = W / ov.peaks.length;
+  ov.peaks.forEach((p, i) => { const h = dbh(p) * H * .9; g.fillStyle = '#25506A'; g.fillRect(i * w, H / 2 - h / 2, Math.max(1, w), Math.max(1, h)); });
+  const [w0] = winT(), a = w0 / tlDur * W, b = Math.min(W, (w0 + SPAN) / tlDur * W);
+  g.fillStyle = '#4CC9F01F'; g.fillRect(a, 0, b - a, H); g.fillStyle = '#4CC9F0'; g.fillRect(a, 0, 3, H); g.fillRect(b - 3, 0, 3, H);
+  g.fillStyle = '#9AA6B4AA';
+  sec.passages.forEach(p => { const st = aln.starts[p.id]; if (st != null && st <= tlDur) g.fillRect(st / tlDur * W - 1, 0, 2, H * .45); });
+  if (headT != null) { const hx = headT / tlDur * W; g.fillStyle = '#4CC9F0'; g.fillRect(hx - 3, 0, 6, H); }
+  const pp = playPos(); if (pp != null) { g.fillStyle = '#F7F9FB'; g.fillRect(pp / tlDur * W - 2, 0, 4, H); }
 }
+// click the waveform: put the cursor there (or pick a chunk by its label); click the strip: jump there
+$('wave').addEventListener('click', e => {
+  if (!sec || mode !== 'idle' || tlDur <= 0) return;
+  const cv = $('wave'), r = cv.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  const cx = fx * cv.width, cy = fy * cv.height;
+  const m = markRects.find(m => cx >= m.x - 4 && cx <= m.x + m.w && cy >= m.y - 4);
+  if (m) { stopPlay(); setPassage(m.k, true); showChunk(m.k); return; }
+  const [w0] = winT(), t = Math.min(tlDur, Math.max(0, w0 + fx * SPAN)), wasPlaying = !!playAt;
+  showCursor(t);
+  if (wasPlaying) playFrom(t);
+});
+$('overview').addEventListener('click', e => {
+  if (!sec || mode !== 'idle' || tlDur <= 0) return;
+  const r = $('overview').getBoundingClientRect(), t = Math.min(tlDur, Math.max(0, (e.clientX - r.left) / r.width * tlDur));
+  const wasPlaying = !!playAt;
+  viewEnd = Math.min(tlDur, t + SPAN / 2); loadWave();
+  showCursor(t);
+  if (wasPlaying) playFrom(t);
+});
+// scroll (or swipe sideways) over the waveform to move along the recording
+$('wave').addEventListener('wheel', e => {
+  if (!sec || mode !== 'idle' || tlDur <= SPAN) return;
+  e.preventDefault();
+  const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY, [w0] = winT();
+  viewEnd = Math.min(tlDur, Math.max(SPAN, w0 + SPAN + d * SPAN / 900));
+  if (viewEnd >= tlDur - 0.05) viewEnd = null;
+  drawWave(); drawOverview();
+  clearTimeout(wheelT); wheelT = setTimeout(loadWave, 150);
+}, { passive:false });
 
 /* ================= modes, keys ================= */
 function setMode(m) {
@@ -575,7 +755,7 @@ function setMode(m) {
   $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
   $('help').innerHTML = m === 'cut'
     ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>P</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>Space</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
-    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; Undo asks before removing more than 5 s';
+    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; click the waveform to set a cursor, scroll it to move along &nbsp;·&nbsp; Undo asks before removing more than 5 s';
 }
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
@@ -592,10 +772,10 @@ document.addEventListener('keydown', async e => {
     else if (k === 'f' || k === 'F') { e.preventDefault(); await flub(); }
     else if (mode === 'cut' && k === 'ArrowLeft') { e.preventDefault(); ci = Math.min(cands.length - 1, ci + 1); cutHint(); drawWave(); }
     else if (mode === 'cut' && k === 'ArrowRight') { e.preventDefault(); ci = Math.max(0, ci - 1); cutHint(); drawWave(); }
-    else if (k === 'Escape') { if (player) { try { player.stop(); } catch (x) {} } if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); hideChunk(); drawWave(); } else if (chunkI != null) { hideChunk(); drawWave(); drawOverview(); } }
+    else if (k === 'Escape') { stopPlay(); if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); hideChunk(); drawWave(); } else if (chunkI != null) { hideChunk(); drawWave(); drawOverview(); } }
     else if ((k === 'p' || k === 'P') && (mode === 'idle' || mode === 'cut')) {
       e.preventDefault();
-      if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t); else play(Math.max(0, tlDur - 8), tlDur);
+      if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t); else togglePlay();
     }
     else if ((k === 'u' || k === 'U') && mode === 'idle') { await doUndo(); }
     else if ((k === 'r' || k === 'R') && mode === 'idle') { await doRedo(); }
@@ -620,6 +800,7 @@ $('restartBtn').onclick = async () => {
     if (!ok) { say('Kept. Nothing changed.'); return; }
   }
   const r = await api(`/api/restart?id=${sec.id}`, { method:'POST' });
+  stopPlay(); viewEnd = null;
   tlDur = r.dur; showDur(); base = { t0:0, t1:0, peaks:[] }; await loadWave(); drawWave();
   setPassage(0); markResume(); showReport(null); $('redoBtn').disabled = true; hideChunk(); loadAlign();
   say('Starting from the top. Press Space when ready.');
@@ -640,6 +821,7 @@ $('mKeep').onclick = () => closeModal(false);
 $('mGo').onclick = () => closeModal(true);
 const whatEdit = why => !why ? 'the last edit' : why.startsWith('start over') ? 'starting over' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
 async function landed(r, verb) {
+  stopPlay(); viewEnd = null;
   tlDur = r.dur; showDur(); hideChunk(); await loadWave(); loadAlign();
   showReport(await api(`/api/qc?id=${sec.id}`));
   const i = r.passage ? sec.passages.findIndex(p => p.id === r.passage) : 0;
@@ -701,7 +883,7 @@ function stateLabel(s) {
 }
 async function open(id) {
   const s = await api(`/api/section?id=${id}`);
-  sec = s; tlDur = s.dur;
+  stopPlay(); sec = s; tlDur = s.dur; viewEnd = null; ov = { dur:-1, peaks:[] };
   $('home').classList.add('hidden'); $('section').classList.remove('hidden'); $('dock').classList.remove('hidden'); $('homeBtn').classList.remove('hidden');
   $('ttl').textContent = s.title; $('sub').textContent = `${s.id} · ${s.passages.length} passages`; $('clockLbl').textContent = 'kept';
   $('page').innerHTML = s.passages.map(p => `<div class="passage" data-id="${p.id}"><span class="pid">${p.id}</span>
