@@ -121,6 +121,10 @@
   #overview { width:100%; height:20px; display:block; cursor:pointer; border-top:1px solid var(--line); }
   .controls { display:flex; gap:10px; margin-top:12px; align-items:center; }
   .controls .mid { flex:1; display:flex; justify-content:center; }
+  .jumps { display:inline-flex; border:1px solid var(--line2); border-radius:10px; overflow:hidden; }
+  .jumps button { min-height:44px; min-width:42px; padding:0 10px; border:0; border-radius:0; justify-content:center; font:500 14px var(--mono); }
+  .jumps button + button { border-left:1px solid var(--line2); }
+  .jumps button.ch { color:var(--acc); font-size:22px; }
   #recBtn { min-height:56px; padding:0 26px 0 12px; border-radius:999px; font-size:15px; font-weight:600; }
   #recBtn .knob { width:34px; height:34px; border-radius:50%; background:var(--acc); display:inline-flex; align-items:center; justify-content:center; }
   #recBtn .knob i { width:12px; height:12px; border-radius:50%; background:#0B2230; }
@@ -187,6 +191,12 @@
   <div class="controls">
     <button id="flubBtn">Flub <kbd>F</kbd></button>
     <button id="playBtn">Play last 8 s <kbd>P</kbd></button>
+    <div class="jumps" role="group" aria-label="Jump">
+      <button id="jChB" class="ch" title="Back to the previous chunk start (Shift+←)">⇤</button>
+      <button id="jPB" title="Back to the previous pause (←)">‹</button>
+      <button id="jPF" title="On to the next pause (→)">›</button>
+      <button id="jChF" class="ch" title="On to the next chunk start (Shift+→)">⇥</button>
+    </div>
     <div class="mid"><button id="recBtn" class="primary"><span class="knob"><i></i></span><span id="recLbl">Record</span> <kbd>Space</kbd></button></div>
     <button id="undoBtn">Undo <kbd>U</kbd></button>
     <button id="redoBtn" disabled>Redo <kbd>R</kbd></button>
@@ -533,6 +543,32 @@ async function recordFromCursor() {
   cands = [c]; ci = 0; viewEnd = null;
   await punchIn();
 }
+// jump the cursor: to the previous / next pause, or the previous / next chunk start
+async function jump(dir, kind) {
+  if (!sec || mode !== 'idle' || tlDur <= 0) return;
+  const from = playAt ? playPos() : headT != null ? headT : tlDur, wasPlaying = !!playAt;
+  let t = null;
+  if (kind === 'chunk') {
+    const st = sec.passages.map(p => aln.starts[p.id]).filter(x => x != null && x <= tlDur).sort((a, b) => a - b);
+    if (!st.length) { say(aln.pending ? 'Still finding the chunk starts. Try again in a few seconds.' : 'No chunk starts found in this recording yet.'); return; }
+    // going back while playing: a little slack so you can step past the start you just heard
+    t = dir < 0 ? [...st].reverse().find(x => x < from - (wasPlaying ? 1.0 : 0.1)) : st.find(x => x > from + 0.1);
+    if (t == null && dir < 0) t = 0;
+  } else {
+    const q = dir < 0 ? from : Math.min(tlDur, from + 90);
+    const r = await api(`/api/pauses?id=${sec.id}&t=${q}`);
+    const c = r.candidates.map(x => x.t);
+    t = dir < 0 ? c.find(x => x < from - (wasPlaying ? 0.6 : 0.1)) : [...c].reverse().find(x => x > from + 0.1);
+    if (t == null && dir < 0) t = 0;
+  }
+  if (t == null) { say(dir > 0 ? `No later ${kind === 'chunk' ? 'chunk start' : 'pause'} in the recording.` : 'Already at the start.'); return; }
+  showCursor(t);
+  if (wasPlaying) playFrom(t);
+}
+$('jChB').onclick = () => jump(-1, 'chunk');
+$('jPB').onclick = () => jump(-1, 'pause');
+$('jPF').onclick = () => jump(1, 'pause');
+$('jChF').onclick = () => jump(1, 'chunk');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const playPos = () => playAt ? playAt.t0 + Math.max(0, ctx.currentTime - playAt.c0) : null;
 function setPlayLbl() {
@@ -755,7 +791,7 @@ function setMode(m) {
   $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
   $('help').innerHTML = m === 'cut'
     ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>P</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>Space</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
-    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; click the waveform to set a cursor, scroll it to move along &nbsp;·&nbsp; Undo asks before removing more than 5 s';
+    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; click the waveform to set a cursor &nbsp;·&nbsp; <kbd>←</kbd> <kbd>→</kbd> jump a pause, with <kbd>Shift</kbd> a chunk &nbsp;·&nbsp; Undo asks before removing more than 5 s';
 }
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
@@ -779,6 +815,7 @@ document.addEventListener('keydown', async e => {
     }
     else if ((k === 'u' || k === 'U') && mode === 'idle') { await doUndo(); }
     else if ((k === 'r' || k === 'R') && mode === 'idle') { await doRedo(); }
+    else if ((k === 'ArrowLeft' || k === 'ArrowRight') && mode === 'idle') { e.preventDefault(); await jump(k === 'ArrowLeft' ? -1 : 1, e.shiftKey ? 'chunk' : 'pause'); }
     else if (k === 'ArrowDown' && mode !== 'cut') { e.preventDefault(); step(1); }
     else if (k === 'ArrowUp' && mode !== 'cut') { e.preventDefault(); step(-1); }
   } catch (err) { say('Error: ' + err.message); if (mode !== 'recording') setMode('idle'); }
