@@ -22,8 +22,9 @@ frame_preview.py copies under sources/snapshots/previews/ are gitignored.
 
 HTML pages load in headless Chromium at 1280 px wide and are captured full length, the same
 picture Chrome's own "Capture full size screenshot" makes, saved as JPEG to keep the repo
-small. A login wall or bot check can't be captured headless: exit 3, then capture it in
-Claude in Chrome (or by hand) and record it with --import.
+small. A login wall or bot check can't be captured headless: exit 3, and NOTHING is saved or
+recorded (no file, no snapshots.json row); capture the page in Claude in Chrome (or by hand)
+and record it with --import. Detection is explainer2/snapshotwall.py, shared with validate.
 
 Exit: 0 saved (or already had one) · 1 usage · 2 failed · 3 needs a real browser ·
 4 the URL is dead (404/410/DNS), so it must not be cited as it stands.
@@ -40,10 +41,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from explainer2.snapshotwall import looks_walled, row_is_walled   # noqa: E402
+
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/148.0 Safari/537.36")
-WALL_HINTS = re.compile(r"just a moment|verify you are human|captcha|access denied|"
-                        r"sign in to continue|log in to continue|subscribe to continue", re.I)
 MAX_HEIGHT = 30000          # px; a longer page is cut there and the row says so
 JPEG_QUALITY = 72
 
@@ -127,7 +129,7 @@ def capture_html(url, out):
     if truncated:
         img = img.crop((0, 0, img.width, MAX_HEIGHT))
     img.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True)
-    walled = bool(WALL_HINTS.search(title) or (len(text) < 600 and WALL_HINTS.search(text)))
+    walled = looks_walled(title, text, status)
     return {"status": status, "final_url": final, "title": title,
             "height_px": img.height, "truncated": truncated, "walled": walled}
 
@@ -153,7 +155,7 @@ def main():
     if not a.url:
         print("need a URL (or --list)"); return 1
 
-    have = [r for r in rows if r["url"] == a.url]
+    have = [r for r in rows if r["url"] == a.url and not row_is_walled(r)]
     if have and not a.again and not a.imported:
         print(json.dumps({"already": True, **have[-1]}, indent=2)); return 0
 
@@ -188,13 +190,14 @@ def main():
                 print(json.dumps({"failed": True, "url": a.url, "error": str(e)[:400]}, indent=2))
                 return 2
             row.update({"method": "chromium", **info})
-            if info["walled"] or (info["status"] or 0) in (401, 403, 429):
-                row["needs_browser"] = True
-                rows.append({**row, "file": str(out.relative_to(proj)), "sha256": _sha(out)})
-                _save_ledger(ledger_path, rows)
-                print(json.dumps({"needs_browser": True, **row, "file": str(out.relative_to(proj)),
-                                  "next": "the headless capture shows a wall or block. Open the "
-                                          "page in Claude in Chrome, capture it full size, then "
+            if info["walled"]:
+                # A block page is not a citation record (2026-12-02): record nothing,
+                # delete the picture, so a later `validate` can't mistake it for one.
+                out.unlink(missing_ok=True)
+                print(json.dumps({"needs_browser": True, **row, "recorded": False,
+                                  "next": "the headless capture shows a wall or block, so "
+                                          "nothing was saved or recorded. Open the page in "
+                                          "Claude in Chrome, capture it full size, then "
                                           "re-run with --import <file>"}, indent=2))
                 return 3
     row.update({"file": str(out.relative_to(proj)), "sha256": _sha(out),

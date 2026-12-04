@@ -4,7 +4,7 @@ contract (PRD §9) before a downstream poster touches it. Read-only."""
 import json
 import re
 
-from . import contenttypes
+from . import contenttypes, snapshotwall
 
 _PKG_DESC = {"meta.json": "upload metadata: title/description/chapters/tags",
              "article.md": "research essay, written after the upload (article-playbook)",
@@ -156,18 +156,26 @@ def _snapshot_issues(proj, text):
     urls = set(re.findall(r"\]\((https?://[^)\s]+)\)", text))
     urls = {u for u in urls if not any(h in u.split("/")[2] for h in OWN_HOSTS)}
     ledger = proj.dir / "sources" / "snapshots.json"
-    have = set()
+    have, walled = set(), set()
     if ledger.exists():
         try:
-            have = {r["url"] for r in json.loads(ledger.read_text())}
-        except (json.JSONDecodeError, KeyError, TypeError):
+            for r in json.loads(ledger.read_text()):
+                (walled if snapshotwall.row_is_walled(r) else have).add(r["url"])
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
             pass
-    missing = sorted(urls - have)
-    if not missing:
-        return []
-    return [f"package/article.md links {len(missing)} source(s) with no reference snapshot: "
-            f"{missing[:5]}{' …' if len(missing) > 5 else ''} — run tools/ref_snapshot.py "
-            f"<dir> <url> for each (article-playbook §1b)"]
+    out = []
+    bad = sorted((urls & walled) - have)
+    if bad:
+        out.append(f"sources/snapshots.json has a bot-check/block page, not the source, for "
+                   f"{len(bad)} link(s): {bad[:5]}{' …' if len(bad) > 5 else ''} — capture each in "
+                   f"Claude in Chrome and record it with tools/ref_snapshot.py <dir> <url> "
+                   f"--import <file> (article-playbook §1b)")
+    missing = sorted(urls - have - walled)
+    if missing:
+        out.append(f"package/article.md links {len(missing)} source(s) with no reference "
+                   f"snapshot: {missing[:5]}{' …' if len(missing) > 5 else ''} — run "
+                   f"tools/ref_snapshot.py <dir> <url> for each (article-playbook §1b)")
+    return out
 
 
 def _package_content_issues(proj, manifest, skip=()):  # -> (issues, advisories)
