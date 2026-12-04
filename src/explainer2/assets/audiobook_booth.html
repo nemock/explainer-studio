@@ -190,16 +190,16 @@
   </div>
   <div class="controls">
     <button id="flubBtn">Flub <kbd>F</kbd></button>
-    <button id="playBtn">Play last 8 s <kbd>P</kbd></button>
+    <button id="playBtn">Play last 8 s <kbd>Space</kbd></button>
     <div class="jumps" role="group" aria-label="Jump">
       <button id="jChB" class="ch" title="Back to the previous chunk start (Shift+←)">⇤</button>
       <button id="jPB" title="Back to the previous pause (←)">‹</button>
       <button id="jPF" title="On to the next pause (→)">›</button>
       <button id="jChF" class="ch" title="On to the next chunk start (Shift+→)">⇥</button>
     </div>
-    <div class="mid"><button id="recBtn" class="primary"><span class="knob"><i></i></span><span id="recLbl">Record</span> <kbd>Space</kbd></button></div>
+    <div class="mid"><button id="recBtn" class="primary"><span class="knob"><i></i></span><span id="recLbl">Record</span> <kbd>R</kbd></button></div>
     <button id="undoBtn">Undo <kbd>U</kbd></button>
-    <button id="redoBtn" disabled>Redo <kbd>R</kbd></button>
+    <button id="redoBtn" disabled>Redo <kbd>⇧U</kbd></button>
     <button id="doneBtn">Mark section done</button>
     <div class="more">
       <button id="moreBtn" aria-label="More actions" aria-haspopup="true">⋯</button>
@@ -429,7 +429,7 @@ function cutHint() {
   say(`Cut ${ci + 1} of ${cands.length} at ${fmt(c.t)} · ${c.kind} pause · ${(tlDur - c.t).toFixed(1)} s back`);
   const box = $('chunk'); box.className = 'cut'; chunkI = null;
   box.innerHTML = `<span>Pick up after:</span> <span class="q">${wb ? esc(wb) : '(playing the last few seconds before the cut)'}</span>
-    <span class="tip"><kbd>Space</kbd> plays 2.5 s, then records by itself · <kbd>←</kbd> <kbd>→</kbd> earlier / later cut · <kbd>P</kbd> hear it again · <kbd>Esc</kbd> cancel</span>`;
+    <span class="tip"><kbd>R</kbd> plays 2.5 s, then records by itself · <kbd>←</kbd> <kbd>→</kbd> earlier / later cut · <kbd>Space</kbd> hear it again · <kbd>Esc</kbd> cancel</span>`;
   if (!wb && aln.pending) say('Still transcribing the last take, so the words will show in a moment. Listen for where the voice stops.');
   play(Math.max(0, c.t - 4), c.t).catch(() => {});
 }
@@ -458,7 +458,7 @@ function showChunk(i) {
   } else {
     headT = t; ensureVisible(t); setPlayLbl();
     box.innerHTML = `<span><b>${p.id}</b> starts at <b>${fmt(t)}</b> in the recording.</span>
-      <button id="cPlay">▶ Play from here <kbd>P</kbd></button><button id="cRec" class="primary">● Record from here</button>
+      <button id="cPlay">▶ Play from here <kbd>Space</kbd></button><button id="cRec" class="primary">● Record from here <kbd>R</kbd></button>
       <span class="tip">Record from here sets aside the ${fmt(tlDur - t)} after it (asks first; Undo brings it back).</span>
       <button class="x" id="cX">Close</button>`;
     $('cPlay').onclick = () => togglePlay();
@@ -502,8 +502,8 @@ function showCursor(t, quiet = false) {
   box.className = '';
   box.innerHTML = `<span>Cursor at <b>${fmt1(t)}</b>${k >= 0 ? ` in <b>${sec.passages[k].id}</b>` : ''}</span>
     ${wb ? `<span class="q">${esc(wb)}</span>` : ''}
-    <button id="cPlay">▶ Play from cursor <kbd>P</kbd></button>
-    <button id="cRec" class="primary">● Record from cursor</button>
+    <button id="cPlay">▶ Play from cursor <kbd>Space</kbd></button>
+    <button id="cRec" class="primary">● Record from cursor <kbd>R</kbd></button>
     <span class="tip">${atEnd ? 'This is the end of the recording, so recording just carries on.'
       : `Records over the ${fmt(tlDur - t)} after the cursor (asks first; Undo brings it back).`}</span>
     <button class="x" id="cX">Close</button>`;
@@ -572,7 +572,7 @@ $('jChF').onclick = () => jump(1, 'chunk');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const playPos = () => playAt ? playAt.t0 + Math.max(0, ctx.currentTime - playAt.c0) : null;
 function setPlayLbl() {
-  $('playBtn').innerHTML = (playAt ? '■ Stop' : headT != null ? '▶ Play from cursor' : 'Play last 8 s') + ' <kbd>P</kbd>';
+  $('playBtn').innerHTML = (playAt ? '❚❚ Pause' : headT != null ? '▶ Play from cursor' : 'Play last 8 s') + ' <kbd>Space</kbd>';
 }
 function stopPlay() {
   playTok++;
@@ -581,7 +581,12 @@ function stopPlay() {
   playAt = null; setPlayLbl();
 }
 function togglePlay() {
-  if (playAt || player) { stopPlay(); drawWave(); drawOverview(); return; }
+  if (playAt) {                       // pause: the cursor stays where playback stopped, so Space resumes there
+    const pos = playPos(); stopPlay();
+    if (mode === 'idle' && pos < tlDur - 0.05) showCursor(pos, true); else { drawWave(); drawOverview(); }
+    return;
+  }
+  if (player) { stopPlay(); drawWave(); drawOverview(); return; }
   playFrom(headT != null ? headT : Math.max(0, tlDur - 8));
 }
 async function fetchBuf(t0, t1) {
@@ -731,7 +736,7 @@ function drawWave() {
   const pp = playPos();
   if (pp != null && x(pp) >= 0 && x(pp) <= W) { g.fillStyle = '#F7F9FB'; g.fillRect(x(pp) - 1.5, 0, 3, H); }
   if (headT != null && mode === 'idle' && x(headT) >= 0) { g.fillStyle = '#4CC9F0'; g.shadowColor = '#4CC9F0'; g.shadowBlur = 12; g.fillRect(x(headT) - 2, 0, 4, H); g.shadowBlur = 0; }
-  if (!base.peaks.length && mode !== 'recording') { g.fillStyle = '#7D8996'; g.font = '30px Inter, -apple-system, sans-serif'; g.fillText('Nothing recorded in this section yet. Press Space to start.', 30, mid + 10); }
+  if (!base.peaks.length && mode !== 'recording') { g.fillStyle = '#7D8996'; g.font = '30px Inter, -apple-system, sans-serif'; g.fillText('Nothing recorded in this section yet. Press R to start.', 30, mid + 10); }
 }
 async function drawOverview(force = false) {
   if (!sec) return;
@@ -790,8 +795,8 @@ function setMode(m) {
   document.body.classList.toggle('rec', m === 'recording');
   $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
   $('help').innerHTML = m === 'cut'
-    ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>P</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>Space</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
-    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; click the waveform to set a cursor &nbsp;·&nbsp; <kbd>←</kbd> <kbd>→</kbd> jump a pause, with <kbd>Shift</kbd> a chunk &nbsp;·&nbsp; Undo asks before removing more than 5 s';
+    ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>Space</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>R</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
+    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; <kbd>Space</kbd> play / pause &nbsp;·&nbsp; <kbd>R</kbd> record &nbsp;·&nbsp; <kbd>U</kbd> / <kbd>⇧U</kbd> undo / redo &nbsp;·&nbsp; click the waveform to set a cursor &nbsp;·&nbsp; <kbd>←</kbd> <kbd>→</kbd> jump a pause, with <kbd>Shift</kbd> a chunk &nbsp;·&nbsp; Undo asks before removing more than 5 s';
 }
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
@@ -803,29 +808,44 @@ document.addEventListener('keydown', async e => {
   }
   const k = e.key;
   try {
-    if (k === ' ') { e.preventDefault();
-      if (mode === 'idle') await startRec(); else if (mode === 'recording') await stopRec(); else if (mode === 'cut') await punchIn(); }
-    else if (k === 'f' || k === 'F') { e.preventDefault(); await flub(); }
+    const lk = k.toLowerCase(), cmd = e.metaKey || e.ctrlKey;
+    if (cmd && lk === 'z') { e.preventDefault(); if (mode === 'idle') await (e.shiftKey ? doRedo() : doUndo()); return; }
+    if (cmd) return;                                     // leave other browser shortcuts alone
+    // Space: play / pause. While recording it stops the take; it never starts one.
+    if (k === ' ' || lk === 'p') { e.preventDefault();
+      if (mode === 'recording') await stopRec();
+      else if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t);
+      else if (mode === 'idle') togglePlay(); }
+    // R: record. Stops a take in progress; punches in from a chosen flub cut; asks first
+    // before recording over anything (cursor or chunk in the middle of the recording).
+    else if (lk === 'r') { e.preventDefault();
+      if (mode === 'recording') await stopRec();
+      else if (mode === 'cut') await punchIn();
+      else if (mode === 'idle') {
+        if (chunkI != null && headT != null) await recordFrom(chunkI);
+        else if (curBar === 'cursor' && headT != null) await recordFromCursor();
+        else { stopPlay(); await startRec(); }
+      } }
+    else if (lk === 'f') { e.preventDefault(); await flub(); }
     else if (mode === 'cut' && k === 'ArrowLeft') { e.preventDefault(); ci = Math.min(cands.length - 1, ci + 1); cutHint(); drawWave(); }
     else if (mode === 'cut' && k === 'ArrowRight') { e.preventDefault(); ci = Math.max(0, ci - 1); cutHint(); drawWave(); }
-    else if (k === 'Escape') { stopPlay(); if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); hideChunk(); drawWave(); } else if (chunkI != null) { hideChunk(); drawWave(); drawOverview(); } }
-    else if ((k === 'p' || k === 'P') && (mode === 'idle' || mode === 'cut')) {
-      e.preventDefault();
-      if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t); else togglePlay();
-    }
-    else if ((k === 'u' || k === 'U') && mode === 'idle') { await doUndo(); }
-    else if ((k === 'r' || k === 'R') && mode === 'idle') { await doRedo(); }
+    else if (k === 'Escape') {
+      const wasPlaying = !!(playAt || player); stopPlay();
+      if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); hideChunk(); drawWave(); }
+      else if (!wasPlaying && (chunkI != null || curBar)) { hideChunk(); drawWave(); drawOverview(); }   // first Esc stops playback, the next clears the cursor
+      else { drawWave(); drawOverview(); } }
+    else if (lk === 'u' && mode === 'idle') { await (e.shiftKey ? doRedo() : doUndo()); }
     else if ((k === 'ArrowLeft' || k === 'ArrowRight') && mode === 'idle') { e.preventDefault(); await jump(k === 'ArrowLeft' ? -1 : 1, e.shiftKey ? 'chunk' : 'pause'); }
     else if (k === 'ArrowDown' && mode !== 'cut') { e.preventDefault(); step(1); }
     else if (k === 'ArrowUp' && mode !== 'cut') { e.preventDefault(); step(-1); }
   } catch (err) { say('Error: ' + err.message); if (mode !== 'recording') setMode('idle'); }
 });
-const press = key => document.dispatchEvent(new KeyboardEvent('keydown', { key }));
-$('recBtn').onclick = () => press(' ');
+const press = (key, o = {}) => document.dispatchEvent(new KeyboardEvent('keydown', { key, ...o }));
+$('recBtn').onclick = () => press('r');
 $('flubBtn').onclick = () => press('f');
-$('playBtn').onclick = () => press('p');
+$('playBtn').onclick = () => press(' ');
 $('undoBtn').onclick = () => press('u');
-$('redoBtn').onclick = () => press('r');
+$('redoBtn').onclick = () => press('U', { shiftKey: true });
 $('moreBtn').onclick = e => { e.stopPropagation(); $('moreMenu').classList.toggle('hidden'); };
 document.addEventListener('click', () => $('moreMenu').classList.add('hidden'));
 $('restartBtn').onclick = async () => {
@@ -840,7 +860,7 @@ $('restartBtn').onclick = async () => {
   stopPlay(); viewEnd = null;
   tlDur = r.dur; showDur(); base = { t0:0, t1:0, peaks:[] }; await loadWave(); drawWave();
   setPassage(0); markResume(); showReport(null); $('redoBtn').disabled = true; hideChunk(); loadAlign();
-  say('Starting from the top. Press Space when ready.');
+  say('Starting from the top. Press R when ready.');
 };
 
 /* ================= undo / redo ================= */
@@ -865,8 +885,8 @@ async function landed(r, verb) {
   setPassage(Math.max(0, i));
   markResume();
   $('redoBtn').disabled = !r.can_redo;
-  say(tlDur ? `${verb}. The recording now ends at ${fmt(tlDur)}, in ${sec.passages[Math.max(0, i)].id} (marked "resume here"). Press P to hear the end, Space to carry on.`
-            : `${verb}. Nothing is recorded in this section now. Press R to bring it back.`);
+  say(tlDur ? `${verb}. The recording now ends at ${fmt(tlDur)}, in ${sec.passages[Math.max(0, i)].id} (marked "resume here"). Press Space to hear the end, R to carry on.`
+            : `${verb}. Nothing is recorded in this section now. Press Shift+U to bring it back.`);
 }
 function markResume() {
   document.querySelectorAll('.resume').forEach(b => b.remove());
@@ -880,7 +900,7 @@ async function doUndo() {
   if (pk.removes > 5) {
     const ok = await askModal(`Remove ${fmt(pk.removes)} of reading?`,
       `Undo takes back ${whatEdit(pk.why)}, which removes ${fmt(pk.removes)} from the end of this section. ` +
-      `You can bring it back with Redo (R). To move your place in the script instead, use ↑ ↓.`,
+      `You can bring it back with Redo (Shift+U). To move your place in the script instead, use ↑ ↓.`,
       `Remove ${fmt(pk.removes)}`);
     if (!ok) { say('Kept. Nothing changed.'); return; }
   }
@@ -931,7 +951,7 @@ async function open(id) {
   hideChunk(); aln = { starts:{}, words:[], pending:0 };
   showDur(); setMode('idle'); await loadWave(); markResume(); loadAlign();
   showReport(s.state.qc || (tlDur ? await api(`/api/qc?id=${id}`) : null));
-  say(tlDur ? `Resuming at ${fmt(tlDur)}. Press P to hear where you stopped.` : 'Press Space when ready.');
+  say(tlDur ? `Resuming at ${fmt(tlDur)}. Press Space to hear where you stopped, R to record.` : 'Press R when ready.');
 }
 $('homeBtn').onclick = () => home();
 $('doneBtn').onclick = async () => {
