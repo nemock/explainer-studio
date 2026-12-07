@@ -176,7 +176,10 @@ world, in landscape:
   the 43 px eyebrow.
 - **Compare:** short values use the room (`4` at 162 px, not 78); long ones step down.
 - **Steps:** each label sits on its own paper tag (dark ink on a dark set was unreadable, and
-  labels crossed the art), and the authored `headline` is drawn. Label size fits the longest word.
+  labels crossed the art), and the authored `headline` is drawn. Label size is `fill()`: the
+  largest, up to `label` (67 px), at which every step wraps inside its tag and a 0.3H box; under
+  the 52 px floor only when nothing fits there, never under `sub` (2026-12-06). A long step in a
+  narrow column still lands near 50 px, which is column width, not sizing: author shorter steps.
 - **List:** the largest item size at which the whole list fits above the captions, floor 52 px.
 
 Portrait keeps its own tiers, tuned against 4:5, with kickers and sub-lines on the scale.
