@@ -4,7 +4,7 @@ import {BRAND} from '../brand';
 import {useInk, PAPER_SHADOW} from '../ink';
 import {useWorld, CameraMove, PLANE, Plane, PaperTable, PaperCard, PaperProps, usePaperLayout, resolveCamera, usePlace, popupStyle, placeStyle, flick, usePaperPush} from './PaperWorld';
 import {PaperSheet, litBoxShadow} from './PaperNote';
-import {useTypeScale, useHeadingFamily} from '../type';
+import {useTypeScale, useHeadingFamily, PHONE_TYPE} from '../type';
 import {figColorize} from './Media';
 
 // Papercraft Motion — data & structure family (papercraft-motion-spec.md §7).
@@ -266,7 +266,7 @@ export const PaperSteps: React.FC<{fields: any; durationInFrames: number}> = ({f
   // Portrait runs the flow DOWN the frame instead of across it (CvgSteps' fix): a row of
   // cards in a 1080-wide frame gives each step a column narrower than its own label.
   const {portrait, M: height, reserve} = usePaperLayout();
-  const {ts} = useTypeScale();
+  const {on: phone, ts, fill} = useTypeScale();
   const lit = Boolean(W.lit);
   const steps: string[] = (fields.steps || []).map((s: any) => (typeof s === 'string' ? s : s?.title || ''));
   const n = Math.max(1, steps.length);
@@ -274,12 +274,53 @@ export const PaperSteps: React.FC<{fields: any; durationInFrames: number}> = ({f
   const per = durationInFrames / (n + 1);
   const at = (i: number) => (itemTimes[i] != null ? (itemTimes[i] as number) : Math.round((i + 0.5) * per));
 
-  const areaW = width * 0.86, cardW = portrait ? width * 0.72 : Math.min(width * (W.phoneType ? 0.29 : 0.24), areaW / n - width * 0.02);
-  const cx = (i: number) => (portrait ? width * 0.5 : width * 0.07 + (areaW / n) * (i + 0.5));
+  // Phone worlds use a little more of the width (0.9, gaps 0.016W) and lift the 0.29W cap for
+  // short flows; off a phone world the row is exactly what it was (0.86, 0.02W, 0.24W).
+  const areaW = width * (phone && !portrait ? 0.9 : 0.86);
+  const gapX = width * (phone && !portrait ? 0.016 : 0.02);
+  const cardW = portrait ? width * 0.72 : Math.min(width * (W.phoneType ? 0.4 : 0.24), areaW / n - gapX);
+  const cx = (i: number) => (portrait ? width * 0.5 : (width - areaW) / 2 + (areaW / n) * (i + 0.5));
   // vertical lane for the portrait stack: below the kicker, above the caption reserve
   // (5% clear of the reserve: a long last card reached the two-line caption pill, 2026-11-05 proof)
   const areaTop = frameH * 0.17, areaH = frameH - areaTop - reserve - frameH * 0.05;
   const cy = (i: number) => areaTop + (areaH / n) * (i + 0.5);
+
+  // FILL THE BAND (visual review 2026-11-29, again 12-06 on pmg-guide and nemock-deep-dive).
+  // The step text was set at `body`, or `sub` (44 px, under the floor) once any step passed
+  // 45 characters, and the row was pinned at 0.29H, so the cards read near source-line size
+  // with the lower half of the band empty paper. On a phone world the text now takes the
+  // largest size, up to the `label` role, at which every step wraps inside its card and the
+  // tallest card still fits the band (one size for the whole row, so it reads as a set; never
+  // under the label floor). The cards share the tallest card's height and the row is centred
+  // in the band between the heading and the captions; portrait centres each card in its lane.
+  const padY = height * 0.022, padX = width * 0.012;
+  const numPx = ts('label', height * 0.05), numGap = height * 0.01, LH = 1.18;
+  const estLines = (text: string, px: number, boxW: number) => {   // fill()'s own wrap estimate
+    let k = 1, w = 0;
+    for (const word of String(text || '').split(/\s+/).filter(Boolean)) {
+      const ww = word.length * 0.58 * px;
+      if (w === 0) w = ww;
+      else if (w + 0.3 * px + ww <= boxW) w += 0.3 * px + ww;
+      else { k += 1; w = ww; }
+    }
+    return k;
+  };
+  // landscape band: under the lone-kicker heading (Kicker: top 0.06H, 0.88W measure), above the
+  // two-line caption block (bottom 0.16H + 2.9 caption lines = 0.72H at 1080), 0.02H clear
+  const headPx = ts('heading', 0);
+  const bandTop = frameH * 0.06 + (fields.kicker ? estLines(fields.kicker, headPx, width * 0.88) * headPx * 1.08 : 0) + frameH * 0.05;
+  const bandH = frameH * 0.7 - bandTop;
+  const laneH = areaH / n - height * 0.05;   // portrait: one card's lane, leaving the strip's gap
+  const textW = cardW - 2 * padX;
+  const textH = (portrait ? laneH : bandH) - 2 * padY - numPx - numGap;
+  const stepPx = phone
+    ? Math.min(...steps.map((s) => fill(s, textW, textH, 0, {max: PHONE_TYPE.label.size, min: 'label', lh: LH})))
+    : ts(steps.some((t: any) => String(t).length > 45) ? 'sub' : 'body', height * 0.028);
+  const cardH = Math.min(portrait ? laneH : bandH,
+    2 * padY + numPx + numGap + Math.max(...steps.map((s) => estLines(s, stepPx, textW))) * stepPx * LH);
+  const rowTop = bandTop + Math.max(0, (bandH - cardH) / 2);
+  const cardTop = (i: number) => (portrait ? (phone ? cy(i) - cardH / 2 : cy(i) - height * 0.06)
+                                           : phone ? rowTop : frameH * 0.42);
 
   // The lateral step is DECORATION, not necessity: cardW is solved so the whole row
   // fits on screen with an equal margin each side, so every card is already visible and
@@ -346,25 +387,26 @@ export const PaperSteps: React.FC<{fields: any; durationInFrames: number}> = ({f
                   // module 1's five cards lost half a line to it. Behind the cards the strip
                   // still shows in every gap, so nothing about the look changes except that
                   // the type is legible.
-                  : {position: 'absolute', left: cx(i - 1), top: frameH * (W.phoneType ? 0.42 : 0.545), width: cx(i) - cx(i - 1),
+                  : {position: 'absolute', left: cx(i - 1), top: phone ? rowTop + cardH / 2 - height * 0.007 : frameH * 0.545, width: cx(i) - cx(i - 1),
                      height: height * 0.014, borderRadius: 6, zIndex: 0,
                      transform: `scaleX(${stripT})`, transformOrigin: 'left center',
                      boxShadow: lit ? litBoxShadow(height, 0.3) : `0 ${height * 0.006}px ${height * 0.014}px ${W.shadow}`}}>
                   <PaperSheet id={`strip:${i}`} family="card_tag" radius={6} edge={5} tint={W.sheetAlt} />
                 </div>
               ) : null}
-              <div style={{position: 'absolute', left: cx(i) - cardW / 2, zIndex: 1,
-                           top: portrait ? cy(i) - height * 0.06 : frameH * (W.phoneType ? 0.29 : 0.42), width: cardW}}>
+              <div style={{position: 'absolute', left: cx(i) - cardW / 2, zIndex: 1, top: cardTop(i), width: cardW}}>
                 <div style={{position: 'absolute', left: '50%', bottom: -height * 0.014, width: '82%', height: height * 0.028,
                              transform: 'translateX(-50%)', background: W.shadow, borderRadius: '50%', filter: 'blur(7px)',
                              opacity: frame >= at(i) && !lit ? 1 : 0}} />
                 <div style={{...st, position: 'relative', borderRadius: lit ? 5 : 16,
                              boxShadow: lit && frame >= at(i) ? litBoxShadow(height) : undefined,
-                             padding: `${height * 0.022}px ${width * 0.012}px`, textAlign: 'center'}}>
+                             padding: `${padY}px ${padX}px`, textAlign: 'center',
+                             // phone: every card the row's height, its words centred in it
+                             ...(phone ? {minHeight: cardH - 2 * padY, display: 'flex', flexDirection: 'column', justifyContent: 'center'} : {})}}>
                   <PaperSheet id={`flowcard:${i}:${s}`} radius={lit ? 5 : 16} tint={W.paper} />
-                  <div style={{position: 'relative', fontFamily: BRAND.font, fontWeight: 900, fontSize: ts('label', height * 0.05), color: W.accent, lineHeight: 1}}>{i + 1}</div>
-                  <div style={{position: 'relative', fontFamily: BRAND.font, fontWeight: 800, fontSize: ts(steps.some((t: any) => String(t).length > 45) ? 'sub' : 'body', height * 0.028), color: W.ink,
-                               lineHeight: 1.18, marginTop: height * 0.01}}>{s}</div>
+                  <div style={{position: 'relative', fontFamily: BRAND.font, fontWeight: 900, fontSize: numPx, color: W.accent, lineHeight: 1}}>{i + 1}</div>
+                  <div style={{position: 'relative', fontFamily: BRAND.font, fontWeight: 800, fontSize: stepPx, color: W.ink,
+                               lineHeight: LH, marginTop: numGap}}>{s}</div>
                 </div>
               </div>
             </React.Fragment>
