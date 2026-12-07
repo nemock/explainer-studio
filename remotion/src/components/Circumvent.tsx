@@ -738,8 +738,24 @@ export const CvgSteps: React.FC<{fields: any}> = ({fields}) => {
   const colPct = (88 - 2.6 * (n - 1)) / n;
   const longest = Math.max(1, ...steps.map((s: any) =>
     Math.max(0, ...String(typeof s === 'string' ? s : (s.title || '')).split(/\s+/).map((w) => w.length))));
+  // FILL THE TAG, landscape (visual review 2026-11-22 to 12-06, four weeks running: 17 steps
+  // slides on 14 of 21 renders read at caption-pill size, long steps wrapped to four or five
+  // lines, and the band under the row sat bare). The label was capped at `body` (51 px).
+  // Now it is the largest size, up to `label` (67 px), at which EVERY step wraps inside its
+  // tag (the column less the tag's side padding) and a text box of 0.3H, one size for the
+  // whole row. It goes under the `label` floor (52 px) only when nothing fits there, and never
+  // under `sub` (44 px). `fill` (type.ts) is the same estimate the Paper components size by.
+  const {fill} = useTypeScale();
+  const stepText = steps.map((s: any) => String(typeof s === 'string' ? s : (s.title || '')));
+  const anyImg = (fields.stepImages || []).some(Boolean);
+  const tagW = (width * colPct) / 100 - M * 0.03;
+  const tagH = height * 0.3 - (anyImg ? M * 0.186 : 0);   // an image above the tag takes its share
+  const fitAll = (max: number, min: 'label' | 'sub') =>
+    Math.min(...stepText.map((t: string) => fill(t, tagW, tagH, 0, {max, min, lh: 1.12})));
+  const wideFit = fitAll(0.062, 'label');
   const labelPx = wide
-    ? Math.max(M * 0.034, Math.min(T.ts('body', 0), ((width * colPct) / 100 - M * 0.03) / (longest * 0.58)))
+    ? (wideFit > T.floor('label') ? wideFit
+      : Math.max(T.ts('sub', 0), fitAll(T.floor('label') / M, 'sub')))
     : tall
       // one stacked column 84% of the width: as large as the body scale allows, never so
       // large that the longest word overflows the tag
@@ -777,7 +793,9 @@ export const CvgSteps: React.FC<{fields: any}> = ({fields}) => {
            gap: height * (tall ? 0.018 : 0.012), paddingTop: tall && head ? height * 0.08 : 0,
            paddingBottom: height * 0.18}
         : {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: width * 0.012,
-           ...(wide ? {paddingTop: height * (head ? 0.26 : 0.16), paddingBottom: height * 0.26} : {})}}>
+           // bottom pad = the caption reserve: the pill's bottom sits 0.16H up and one line of
+           // it stands ~0.08H tall (was 0.26H, which centred the row above a bare band)
+           ...(wide ? {paddingTop: height * (head ? 0.26 : 0.16), paddingBottom: height * 0.24} : {})}}>
         {steps.map((s: any, i: number) => {
           const e = ease(frame, cues[i] ?? 6 + i * 18, 12);
           const label = typeof s === 'string' ? s : (s.title || '');
@@ -801,6 +819,8 @@ export const CvgSteps: React.FC<{fields: any}> = ({fields}) => {
                 <div style={{
                   position: 'relative', fontFamily: BRAND.font, fontWeight: 900, fontSize: labelPx, color: W.ink,
                   lineHeight: 1.12, marginTop: M * 0.016,
+                  // same line count, no stranded last word ("65 minus 29 =" / "36")
+                  ...(wide ? {textWrap: 'balance' as any} : {}),
                   ...(tagged ? {padding: `${M * 0.016}px ${M * 0.015}px`, boxShadow: litBoxShadow(M, 0.6),
                               transform: `rotate(${i % 2 ? 0.7 : -0.7}deg)`} : {}),
                 }}>
