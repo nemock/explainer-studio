@@ -24,6 +24,10 @@ script that changed after the audio — see media/scriptguard.py for the near-mi
 prompted it. Stamps move with their audio through archive_take/promote_take, so a
 promoted take is never described by a different take's stamp.
 
+Flub (2026-12-10, docs/video-booth-flub.md): /pauses lists the cut points in a card's take,
+and /save with cut= and len= joins a pickup onto that take at the cut instead of replacing
+it. The take before the cut and the raw pickup both go to the takes archive.
+
 Run it in the background; it returns when the operator clicks "Finish" in the browser."""
 import fcntl
 import atexit, json, os, queue, re, shutil, signal, subprocess, sys, threading, time, webbrowser
@@ -32,7 +36,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from .media import scriptguard
-from . import audiofeedback
+from . import audiofeedback, flub
 
 ASSETS = Path(__file__).parent / "assets"
 WPM = 150                    # matches the client + script-playbook read-rate math
@@ -372,6 +376,34 @@ def run(proj, open_browser=True):
             return n
         return 0
 
+    def save_pickup(sid, pickup, cut, pause):
+        """Flub: join a pickup onto the card's take at `cut`, as one new current take.
+
+        The raw pickup is archived first, so a join that fails loses nothing and leaves the
+        card's take as it was. Then the uncut take is archived like any replaced take."""
+        st = cur["stem"][sid]
+        text, slide = (card(sid) or {}).get("text", ""), (card(sid) or {}).get("slide")
+        nums = _take_nums(sid)
+        raw = f"{st}.take{(nums[-1] + 1) if nums else 1}"
+        pickup = pickup.rename(vdir / f"{raw}.wav")
+        scriptguard.stamp(vdir, raw, text, seg_id=sid, slide=slide, source="booth-pickup")
+        joined = vdir / f"{st}.joined.tmp"
+        try:
+            flub.join(wav(sid), pickup, cut, pause, joined)
+            before = scriptguard.read_meta(vdir, st)
+            archive_take(sid)
+            joined.replace(wav(sid))
+        finally:
+            joined.unlink(missing_ok=True)
+        # The words before the cut were read from the text on the OLD stamp. If the card has
+        # changed since, the joined take keeps that stamp, so it shows as "recorded against
+        # older card text" until the operator approves it. No old stamp: none is invented.
+        if before and before.get("text_sha256") == scriptguard.text_hash(text):
+            scriptguard.stamp(vdir, st, text, seg_id=sid, slide=slide, source="booth")
+        elif before:
+            scriptguard.stamp(vdir, st, before.get("text", ""), seg_id=sid, slide=slide,
+                              source="booth")
+
     def card(sid):
         return next((s for s in cur["segs"] if s["id"] == sid), None)
 
@@ -619,7 +651,10 @@ def run(proj, open_browser=True):
         for f in sorted(vdir.glob(f"{st}.take*.wav")):
             m = re.search(r"\.take(\d+)\.wav$", f.name)
             if m:
-                out.append({"take": int(m.group(1)), "label": f"take {m.group(1)}",
+                # a flub's raw pickup is only the end of the card: listen, never promote
+                pick = (scriptguard.read_meta(vdir, f.stem) or {}).get("source") == "booth-pickup"
+                out.append({"take": int(m.group(1)), "pickup": pick,
+                            "label": f"{'pickup' if pick else 'take'} {m.group(1)}",
                             "mtime": f.stat().st_mtime})
         return out
 
@@ -758,6 +793,15 @@ def run(proj, open_browser=True):
                 sid = int(self._q("seg"))
                 f = wav(sid) if sid in cur["stem"] else None
                 self._send(200, f.read_bytes(), "audio/wav") if (f and f.exists()) else self._send(404, b"")
+            elif p.path == "/pauses":          # flub: where this card's take can be cut
+                sid = int(self._q("seg"))
+                if sid not in cur["stem"] or not recorded(sid):
+                    return self._send(404, b"{}")
+                try:
+                    self._send(200, json.dumps({"candidates": flub.pauses(wav(sid))}))
+                except Exception as e:
+                    print(f"FLUB: no pauses for card {sid + 1}: {e!r}", flush=True)
+                    self._send(500, b"{}")
             elif p.path == "/takes":
                 sid = int(self._q("seg"))
                 self._send(200, json.dumps(take_list(sid) if sid in cur["stem"] else []))
@@ -781,6 +825,27 @@ def run(proj, open_browser=True):
             else:
                 self._send(404, b"{}")
 
+        def _save_pickup(self, sid, webm):
+            tmp = webm.with_suffix(".pickup.tmp")
+            err = None
+            try:
+                r = subprocess.run([FFMPEG, "-hide_banner", "-y", "-i", str(webm), "-ar", "48000",
+                                    "-ac", "1", "-f", "wav", str(tmp)], capture_output=True)
+                if r.returncode:
+                    raise RuntimeError("ffmpeg could not read the pickup")
+                save_pickup(sid, tmp, float(self._q("cut")), float(self._q("len", "0")))
+            except Exception as e:
+                err = str(e)[:200]
+                print(f"FLUB: card {sid + 1} pickup not joined: {e!r}", flush=True)
+            webm.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
+            q = None
+            if err is None:
+                q = qc_for(sid, force=True)
+                drift_enqueue(sid)
+            self._send(200 if err is None else 500, json.dumps(
+                {"ok": err is None, "seg": sid, "takes": takes(sid), "qc": q, "error": err}))
+
         def do_POST(self):
             p = urlparse(self.path)
             if p.path == "/save":
@@ -790,6 +855,8 @@ def run(proj, open_browser=True):
                 blob = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 webm = vdir / f"{cur['stem'][sid]}.webm"
                 webm.write_bytes(blob)
+                if self._q("cut", ""):         # flub pickup: join it, don't replace the take
+                    return self._save_pickup(sid, webm)
                 archive_take(sid)
                 r = subprocess.run([FFMPEG, "-hide_banner", "-y", "-i", str(webm),
                                     "-ar", "48000", "-ac", "1", str(wav(sid))], capture_output=True)
