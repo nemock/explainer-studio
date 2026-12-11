@@ -1589,6 +1589,11 @@ def _stage_images(sp, spec, public):
         for prop in (fields.get("props") or []):
             if isinstance(prop, dict) and prop.get("image"):
                 prop["image"] = _stage_one(prop["image"])
+        # CommentFlythrough (#88): a list of screenshot cards plus a hero image
+        if isinstance(fields.get("cards"), list):
+            fields["cards"] = [c for c in (_stage_one(c) for c in fields["cards"]) if c]
+        if fields.get("hero"):
+            fields["hero"] = _stage_one(fields["hero"])
 
 
 def _stage_doodles(spec, public, log):

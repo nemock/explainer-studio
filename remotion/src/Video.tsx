@@ -37,6 +37,7 @@ import {InkProvider, isPaperTheme} from './ink';
 import {WorldProvider} from './components/PaperWorld';
 import {HeadingFontProvider} from './type';
 import {ChibiPresenter} from './components/ChibiPresenter';
+import {CommentFlythrough} from './components/CommentFlythrough';
 
 // the component catalog (motion-playbook §2). Unknown -> TalkingScene (captions-led).
 const REGISTRY: Record<string, React.FC<any>> = {
@@ -46,6 +47,8 @@ const REGISTRY: Record<string, React.FC<any>> = {
   BRGPaperSting,
   KeepCard,
   PaperHook,
+  // #88: public comments flying at the camera, then a hero post that lands and holds
+  CommentFlythrough,
   // on-camera cold open: real Dave behind a cut hole in the paper set
   PaperMonitor,
   // Papercraft Motion (papercraft-motion-spec.md; migration map in
@@ -165,6 +168,7 @@ const FULL_BLEED = new Set([
   'CvgScene', 'CvgPunch', 'CvgCta', 'CvgTitle', 'CvgList', 'CvgCompare', 'CvgSteps', 'CvgDefine', 'CvgReframe',
   'PaperSetHook', 'PaperPopCard', 'PaperCounter', 'PaperStatement', 'PaperDefine',
   'PaperPunch', 'PaperReframe', 'PaperStairs', 'PaperCompare', 'PaperSteps', 'PaperList', 'PaperBookCTA',
+  'CommentFlythrough',
 ]);
 
 // Paper worlds whose sheet is BRG's cooler cream (#f5f0eb) rather than the FWF/nemock

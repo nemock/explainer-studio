@@ -28,6 +28,8 @@ _DRAWS = {
     "Figure", "Footage", "Schematic", "Timeline", "Waveform", "DrawLine", "Pictograph",
     "Ring", "Funnel", "Waterfall", "Hero3D", "BrandSting", "PaperSting", "BRGPaperSting",
     "KeepCard", "PaperPopCard", "PaperStairs", "PaperCounter", "StatCounter",
+    # #88 (2026-12-11): a wall of comment screenshots plus a hero image, no text fields
+    "CommentFlythrough",
 }
 
 # Any of these carrying content means the scene has something to show.
