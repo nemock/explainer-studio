@@ -300,7 +300,7 @@ let flubId = null;            // F pressed on this card: open cut mode once its 
 let cut = null;               // cut mode: { id, buf, cands, i, preroll, src, words }
 let pick = null;              // a pickup recording: { id, t } (the cut bar stays up while it runs)
 let pinnedId = null;          // card whose text is held in place from F until the pickup is saved
-let wordsPoll = null;         // re-asks /pauses until the take's transcript replaces the estimate
+let wordsPoll = null;         // re-asks /pauses until the take's word times are in
 const WPM = 150;
 const $ = id => document.getElementById(id);
 
@@ -856,7 +856,7 @@ function unpin() {
   $('fInner').style.margin = '';
   if (view === 'focus') focusRender();
 }
-function highlight(id, char) {                 // mark the words before `char` as read
+function highlight(id, char) {                 // mark the words before `char` as read (null: none)
   const s = segs.find(x => x.id === id);
   if (!s || view !== 'focus' || (focusSeg() || {}).id !== id) return;
   $('fText').innerHTML = sayHtml(s, char);
@@ -873,7 +873,7 @@ function endPick() {                           // the pickup is over: back to th
   unpin();
 }
 function stopWordsPoll() { if (wordsPoll) { clearTimeout(wordsPoll); wordsPoll = null; } }
-function pollWords(id, buf) {                  // swap the estimate for the transcript once it lands
+function pollWords(id, buf) {                  // highlight as soon as the take's word times are in
   stopWordsPoll();
   wordsPoll = setTimeout(async () => {
     wordsPoll = null;
@@ -885,9 +885,11 @@ function pollWords(id, buf) {                  // swap the estimate for the tran
       j.candidates.forEach((c, n) => { cut.cands[n].char = c.char; });
       cut.words = 'transcript';
       showCut(false);
-    } else if (!j || j.words === 'pending') pollWords(id, buf);
-    else { cut.words = j.words; showCut(false); }
-  }, 1500);
+    } else if (!j || j.words === 'pending' || j.words === 'deferred') {
+      if (j && j.words !== cut.words) { cut.words = j.words; showCut(false); }
+      pollWords(id, buf);
+    } else { cut.words = j.words; showCut(false); }
+  }, 700);
 }
 async function openCut(id) {
   const ready = () => !cut && view === 'focus' && (focusSeg() || {}).id === id && activeId === null && savingId !== id && !cdTimer;
@@ -911,7 +913,7 @@ async function openCut(id) {
   $('cutKeys').innerHTML = CUT_KEYS;
   $('cutBar').classList.add('on');
   showCut();
-  if (words === 'pending') pollWords(id, buf);
+  if (words === 'pending' || words === 'deferred') pollWords(id, buf);
 }
 function cutPlay(from, onend) {              // play the take from `from` up to the chosen cut
   if (cut.src) { cut.src.onended = null; cut.src.stop(); }
@@ -924,8 +926,10 @@ function showCut(play = true) {
   const c = cut.cands[cut.i], d = cut.buf.duration;
   $('cutMsg').textContent = cut.preroll ? 'Pre-roll… read on from the cut'
     : `Cut ${cut.i + 1} of ${cut.cands.length} at ${fmtT(c.t)} · ${c.kind} pause · drops the last ${(d - c.t).toFixed(1)} s`
-      + (cut.words === 'transcript' ? '' : cut.words === 'pending' ? ' · highlight is a guess until the transcript is in' : ' · highlight is a guess');
-  if (!cut.preroll && c.char !== undefined) highlight(cut.id, c.char);
+      + ({ pending: ' · finding your place…', deferred: ' · finding your place once the render is done',
+           none: ' · no transcript for this take: pick by ear' }[cut.words] || '');
+  // only ever the transcript's position: no highlight beats a wrong one
+  if (!cut.preroll) highlight(cut.id, cut.words === 'transcript' && c.char !== undefined ? c.char : null);
   const cv = $('cutWave'), g = cv.getContext('2d'), W = cv.width, H = cv.height, N = 500, x = cut.buf.getChannelData(0), k = Math.floor(x.length / N);
   g.clearRect(0, 0, W, H);
   for (let n = 0; n < N; n++) {

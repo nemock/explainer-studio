@@ -24,8 +24,6 @@ MIN_PAUSE = 0.25
 BLIP = 0.08           # a click or lip smack this short does not split a pause
 MAX_PAUSE = 0.8       # longest pause kept at a join: hunting for your place is not pacing
 MIN_LEAD = 0.15       # always kept before the first sound of a pickup
-RATE = 14.0           # letters per second of speech: median of 309 verbatim takes, Dec 2026
-OFF_PUNCT = 25        # letters an estimate must gain before it lands between unpunctuated words
 
 
 class NoVoice(ValueError):
@@ -74,63 +72,28 @@ def _gaps(path):
 
 
 def pauses(path):
-    """Cut points in a take, nearest the end first: [{"t", "len", "kind", "spoken"}]. `t` is
-    where to cut and `len` the pause the join will keep; `spoken` is the seconds of speech
-    before the cut, pauses left out. The silence before the first word and after the last
-    one (with the thunk of the key that stopped the take) are not candidates."""
+    """Cut points in a take, nearest the end first: [{"t", "len", "kind"}]. `t` is where to
+    cut and `len` the pause the join will keep. The silence before the first word and after
+    the last one (with the thunk of the key that stopped the take) are not candidates."""
     g = _gaps(path)
     if not g:
         return []
-    first, _, gaps = g
-    out, paused = [], 0
-    for a, b in gaps:
+    out = []
+    for a, b in g[2]:
         ln = (b - a) * FRAME
         keep = min(ln, MAX_PAUSE)
         out.append({"t": round(a * FRAME + keep / 2, 3), "len": round(keep, 3),
-                    "kind": "paragraph" if ln >= 0.7 else "sentence",
-                    "spoken": round((a - first - paused) * FRAME, 2)})
-        paused += b - a
+                    "kind": "paragraph" if ln >= 0.7 else "sentence"})
     return out[::-1]
-
-
-def spoken_seconds(path):
-    """Seconds of speech in a take, pauses left out (calibrates the reading rate)."""
-    g = _gaps(path)
-    return (g[1] - g[0] - sum(b - a for a, b in g[2])) * FRAME if g else 0.0
 
 
 # ---------------------------------------------------------------- where the cut is in the text
 # The booth highlights the words read before a cut, so the operator sees where to pick up.
-# Two answers, the first instant and the second exact:
-#   estimate    seconds of speech before the cut x his reading rate, snapped to the nearest
-#               punctuation (a pause is usually where the script has a comma or a full stop)
-#   transcript  whisper's word times for this take, matched to the script's words
-
-def _letters(tok):
-    return len(re.sub(r"[^A-Za-z0-9]", "", tok))
-
+# Only from whisper's word times for this take: a guess from his reading rate was a sentence
+# or more off on real takes that open with an ad-lib (2026-12-11), so there is no guess.
 
 def _tokens(text):
     return list(re.finditer(r"\S+", text or ""))
-
-
-def estimate_chars(text, cands, rate=RATE):
-    """Set c["char"] on each cut: the text offset where the unread words begin. Later cuts
-    never land before earlier ones."""
-    toks = _tokens(text)
-    if not toks:
-        return cands
-    ends, n = [], 0
-    for m in toks:
-        n += _letters(m.group())
-        ends.append((n, m.end(), bool(re.search(r"[,.;:?!\u2014\u2013-]['\")\u2019\u201d]*$", m.group()))))
-    floor = 0
-    for c in sorted(cands, key=lambda c: c["t"]):
-        want = c.get("spoken", 0) * rate
-        best = min((e for e in ends if e[1] >= floor),
-                   key=lambda e: abs(e[0] - want) + (0 if e[2] else OFF_PUNCT), default=ends[-1])
-        c["char"] = floor = best[1]
-    return cands
 
 
 def _norm(tok):

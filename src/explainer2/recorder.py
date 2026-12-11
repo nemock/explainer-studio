@@ -42,6 +42,8 @@ ASSETS = Path(__file__).parent / "assets"
 WPM = 150                    # matches the client + script-playbook read-rate math
 RENDER_LOCKFILE = "/tmp/explainer-render.lock"   # renderlock.LOCKFILE (shared, fixed)
 DRIFT_TIMEOUT_S = 150            # hard cap on a drift transcription; a hung mlx_whisper must never hold this server's GIL
+WHISPER_RECYCLE = 40             # takes per whisper process before a fresh one (GPU state must not pile up)
+WHISPER_IDLE_S = 900             # an idle booth hands whisper's memory back after this long
 
 
 def _resolve_tool(name):
@@ -74,28 +76,91 @@ class Transcript(str):
     words = ()
 
 
-def _transcribe_isolated(wav_path, model, timeout):
-    """Transcribe one take in a CHILD process with a hard timeout.
+class _Whisper:
+    """One whisper CHILD process (whisper_worker.py), kept loaded between takes.
 
     mlx_whisper runs on the Metal GPU and holds the Python GIL, so a single hung
-    transcription froze the entire booth (0% CPU, every /save and /clip wedged
-    behind the stuck GIL). Running it in a subprocess means a hang is killed by the
-    timeout and the server never notices, and each take gets a clean process free of
-    any Metal/GPU state that accumulates across runs. Raises subprocess.TimeoutExpired
-    on hang (the caller marks the take errored and moves on). Word times cost nothing
-    measurable on top (2026-12-11) and let Flub show which words a cut keeps."""
-    code = ("import sys, json, mlx_whisper; "
-            "r = mlx_whisper.transcribe(sys.argv[1], path_or_hf_repo=sys.argv[2], word_timestamps=True); "
-            "print(json.dumps({'text': r['text'], 'words': [[w['word'], w['start'], w['end']] "
-            "for s in r.get('segments', []) for w in s.get('words', [])]}))")
-    r = subprocess.run([sys.executable, "-c", code, wav_path, model],
-                       capture_output=True, text=True, timeout=timeout)
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr or "transcribe failed").strip()[:200])
-    out = json.loads(r.stdout.strip().splitlines()[-1])
+    transcription froze the entire booth (0% CPU, every /save and /clip wedged behind the
+    stuck GIL). It therefore runs in a child process: a take that outlasts its timeout gets
+    the child killed, and the next take starts a fresh one. Until 2026-12-11 every take got a
+    new child, and loading the model was most of the cost (44 s against 4.8 s warm, for a
+    34 s take on a busy machine). Flub needs a take's word times in seconds, so the child now
+    stays up. It is replaced every WHISPER_RECYCLE takes so GPU state cannot pile up, and
+    stop() hands its memory back (the booth calls it while a render runs and when idle)."""
+
+    def __init__(self):
+        self.p, self.n, self.lock = None, 0, threading.Lock()
+        self.cmd = [sys.executable, str(Path(__file__).with_name("whisper_worker.py"))]
+
+    def _start(self):
+        import tempfile
+        self.err = tempfile.TemporaryFile()
+        self.p = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True)
+        self.n = 0
+
+    def _stop(self):
+        if self.p is not None:
+            try:
+                self.p.kill()
+                self.p.wait(5)
+            except Exception:
+                pass
+            self.p = None
+
+    def stop(self):
+        with self.lock:
+            self._stop()
+
+    @property
+    def up(self):
+        return self.p is not None and self.p.poll() is None
+
+    def ask(self, req, timeout):
+        import select
+        with self.lock:
+            if not self.up or self.n >= WHISPER_RECYCLE:
+                self._stop()
+                self._start()
+            self.n += 1
+            self.p.stdin.write(json.dumps(req) + "\n")
+            self.p.stdin.flush()
+            ready, _, _ = select.select([self.p.stdout], [], [], timeout)
+            line = self.p.stdout.readline() if ready else None
+            if line is None:
+                self._stop()
+                raise subprocess.TimeoutExpired("whisper", timeout)
+            if not line:
+                self.err.seek(0)
+                tail = self.err.read().decode(errors="replace").strip()[-200:]
+                self._stop()
+                raise RuntimeError(tail or "whisper exited")
+        out = json.loads(line)
+        if "error" in out:
+            raise RuntimeError(out["error"])
+        return out
+
+
+WHISPER = _Whisper()
+atexit.register(WHISPER.stop)
+
+
+def _transcribe_isolated(wav_path, model, timeout):
+    """Transcribe one take in the whisper child (see _Whisper) with a hard timeout. Raises
+    subprocess.TimeoutExpired on a hang (the caller marks the take errored and moves on).
+    Word times cost nothing measurable on top (2026-12-11) and let Flub show which words a
+    cut keeps."""
+    out = WHISPER.ask({"wav": str(wav_path), "model": model}, timeout)
     t = Transcript(out["text"].strip())
     t.words = out.get("words") or []
     return t
+
+
+def _warm_whisper(model, timeout):
+    """Load the model before the first take needs it."""
+    WHISPER.ask({"warm": model}, timeout)
+
+
+_REAL_TRANSCRIBE = _transcribe_isolated      # tests swap the module's copy; then there is nothing to warm
 
 
 def _split_say(note):
@@ -348,6 +413,7 @@ def run(proj, open_browser=True):
     qc_cache = {}                    # stem -> (mtime, qc dict)
     drift_state = {}                 # stem -> {"status": ..., "drift": float, "asr_text": str}
     words_state = {}                 # stem -> {"sig": take_sig, "words": [[w, start, end]]} (flub highlight)
+    words_tried = set()              # (stem, sig) whisper has already been asked about this session
     drift_q = queue.Queue()
     drift_enabled = os.environ.get("EXPLAINER_BOOTH_NO_DRIFT", "") != "1"
     roomtone = {}                    # analysis of voiceover/roomtone.wav
@@ -486,15 +552,26 @@ def run(proj, open_browser=True):
         return True
 
     # ---------------- drift worker (Batch 4) ----------------
-    def drift_enqueue(sid):
+    def drift_enqueue(sid, front=False):
+        """Queue a card's drift check. front=True puts it first (Flub is waiting on its word
+        times), moving it up if it is already queued."""
         if not drift_enabled or not recorded(sid):
             return
         st = cur["stem"][sid]
         cs = drift_state.get(st, {})
-        if cs.get("status") in ("queued", "running"):
-            return
-        drift_state[st] = {"status": "queued"}
-        drift_q.put(sid)
+        with drift_q.not_empty:                  # the queue's own lock
+            if cs.get("status") in ("queued", "running"):
+                if front and sid in drift_q.queue:
+                    drift_q.queue.remove(sid)
+                    drift_q.queue.appendleft(sid)
+                return
+            drift_state[st] = {"status": "queued"}
+            if front:
+                drift_q.queue.appendleft(sid)
+            else:
+                drift_q.queue.append(sid)
+            drift_q.unfinished_tasks += 1
+            drift_q.not_empty.notify()
 
     def restore_drift():
         """Results from earlier booth sessions, for the takes that have not changed since.
@@ -514,8 +591,23 @@ def run(proj, open_browser=True):
 
     def drift_worker():
         from .media.adlib import MODEL, _drift, save_transcript, take_sig   # shared thresholds + normalizer
+        # load whisper now, so the first F of the session does not wait for it (not when a
+        # test has stubbed transcription out, and never during a render)
+        if _transcribe_isolated is _REAL_TRANSCRIBE and not _render_active():
+            try:
+                _warm_whisper(MODEL, DRIFT_TIMEOUT_S)
+            except Exception as e:
+                print(f"DRIFT: whisper warm-up failed: {e!r}", flush=True)
+        idle = time.time()
         while True:
-            sid = drift_q.get()
+            try:
+                sid = drift_q.get(timeout=10)
+            except queue.Empty:
+                # hand whisper's memory back during a render, and when the booth sits idle
+                if WHISPER.up and (_render_active() or time.time() - idle > WHISPER_IDLE_S):
+                    WHISPER.stop()
+                continue
+            idle = time.time()
             if sid is None:
                 return
             st = cur["stem"].get(sid)
@@ -530,6 +622,7 @@ def run(proj, open_browser=True):
             if _render_active():
                 # never run whisper against an active encode (16 GB budget) — requeue
                 drift_state[st] = {"status": "deferred"}
+                WHISPER.stop()
                 time.sleep(20)
                 drift_q.put(sid)
                 continue
@@ -539,6 +632,7 @@ def run(proj, open_browser=True):
                 sig = take_sig(f)
                 # transcribe in a child process (see _transcribe_isolated): a hung
                 # mlx_whisper must never hold this server's GIL and freeze the booth.
+                words_tried.add((st, tuple(sig or ())))
                 asr = _transcribe_isolated(str(f), MODEL, DRIFT_TIMEOUT_S)
                 c = card(sid)
                 d = _drift(c["text"] if c else "", asr)
@@ -659,26 +753,32 @@ def run(proj, open_browser=True):
         return True
 
     def cut_points(sid):
-        """/pauses: the cut points of this card's take, each with `char`, the offset in the
-        card text where the words still to read begin. `words` says where `char` came from:
-        "transcript" (whisper's word times for this take), "estimate" (his reading rate,
-        while the transcript is "pending"), or the estimate for good ("none": no transcript
-        is coming)."""
+        """/pauses: the cut points of this card's take. Once whisper's word times for this
+        take are in, each cut has `char`, the offset in the card text where the words still
+        to read begin, and `words` is "transcript". Before that there is no `char` (a guess
+        would point him at the wrong words) and `words` is "pending", or "deferred" while a
+        render holds whisper off, or "none" if no word times are coming. Asking moves the
+        card to the front of the drift queue, and queues it once more if its take was never
+        transcribed with word times (a take restored from an earlier session)."""
         from .media.adlib import take_sig
         f = wav(sid)
         cands = flub.pauses(f)
         text = (card(sid) or {}).get("text", "")
         st = cur["stem"][sid]
+        sig = take_sig(f)
         ws = words_state.get(st)
-        try:
-            if ws and ws["sig"] == take_sig(f):
-                return {"candidates": flub.transcript_chars(text, ws["words"], cands),
-                        "words": "transcript"}
-        except Exception as e:                       # a bad match must not cost the cut
-            print(f"FLUB: word match failed for card {sid + 1}: {e!r}", flush=True)
-        busy = drift_state.get(st, {}).get("status") in ("queued", "running", "deferred")
-        return {"candidates": flub.estimate_chars(text, cands),
-                "words": "pending" if drift_enabled and busy else "none"}
+        if ws and ws["sig"] == sig:
+            try:
+                return {"candidates": flub.transcript_chars(text, ws["words"], cands), "words": "transcript"}
+            except Exception as e:                   # a bad match must not cost the cut
+                print(f"FLUB: word match failed for card {sid + 1}: {e!r}", flush=True)
+                return {"candidates": cands, "words": "none"}
+        status = drift_state.get(st, {}).get("status")
+        if status == "queued" or (status not in ("running", "deferred") and (st, tuple(sig or ())) not in words_tried):
+            drift_enqueue(sid, front=True)
+        status = drift_state.get(st, {}).get("status")
+        return {"candidates": cands,
+                "words": {"queued": "pending", "running": "pending", "deferred": "deferred"}.get(status, "none")}
 
     def take_list(sid):
         st = cur["stem"][sid]

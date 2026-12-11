@@ -32,21 +32,22 @@ or R (restart the card).
 
 **Words already read are highlighted** in blue, the same blue as the kept part of the waveform.
 ← and → move the highlight with the cut, so the first white word is where you start reading.
-The highlight stays where it was for the whole pickup. It does not follow you while you read;
-that would need live speech recognition, which the booth does not have.
+From R to the end of the pickup it stays as it was when you pressed R. It never follows you
+while you read: no speech recognition runs during a take (Dave, 2026-12-11).
 
-The highlight comes from two places:
+The highlight only ever comes from whisper's word times for this take, matched against the
+card. Until they are in, there is no highlight and the bar says "finding your place…". The
+waveform, the cuts, ← → and Space all work meanwhile, so you can pick by ear. There is no
+guess: one from reading speed was a sentence or more off on a take that opened with an ad-lib.
 
-- **Right away, an estimate**: the seconds of speech before the cut, times a reading rate of 14
-  letters a second, moved to the nearest comma or full stop. The bar says "highlight is a guess
-  until the transcript is in". An ad-lib before the card's text, or a long stumble, puts the
-  estimate a clause or more too far.
-- **Once the drift check has transcribed the take, the transcript**: whisper's word times,
-  matched against the card. The highlight moves to the real spot and the bar drops the note.
-  That takes about as long as the take on a quiet machine, and nearer twice that while other
-  work is running (45 s for a 25 s take on 2026-12-11). Takes waiting in the drift queue ahead
-  of this one add to it. A card restored from an earlier session has no word times, so its
-  highlight stays an estimate.
+How long "finding your place" lasts: whisper stays loaded in the booth (it loads when the booth
+opens), and F puts the card first in the drift queue. Measured on 2026-12-11 with the 12-10 Kodak
+card 1 audio on a 26-30 s take, with the machine busy (load average 15 to 30): 5 to 8 s from F
+to the highlight, the first flub of a session 8 s. During a render whisper waits, as it always
+has (the bar says "finding your place once the render is done"), and it hands its memory back
+until the render ends. After
+15 minutes with nothing to transcribe it hands its memory back too, and the next take pays the
+load again (25 to 41 s).
 
 The transcript only counts what was said before the cut. A cut after a sentence read with a
 word missing highlights that sentence as read, because the kept audio has it: pick an earlier
@@ -77,14 +78,21 @@ before the cut. Tick Approve take if it does say the card.
   offered, so the thunk of the F key cannot pass for a pause.
 - **Join** keeps the original pause length, up to 0.8 s, by trimming the pickup's lead-in.
   There is an 8 ms fade on each side. Everything before the cut is copied sample for sample.
-- **Highlight**: `estimate_chars` (reading rate, snapped to punctuation, never backwards) and
-  `transcript_chars` (the words heard before the cut, matched to the card's words; matches of
-  one word are ignored). The drift worker asks whisper for word times
-  (`word_timestamps=True`, no measurable extra cost) and keeps them for the take they belong to.
-- `GET /pauses?seg=N` lists the cuts, each with `char`, the offset in the card text where the
-  unread words start, and `words`: `transcript`, `pending` (an estimate, the transcript is on its
-  way) or `none` (an estimate, and no transcript is coming). `POST /save?seg=N&cut=T&len=L`
-  joins a pickup; `/save` without `cut` is unchanged.
+- **Highlight**: `transcript_chars` matches the words heard before the cut to the card's words
+  (matches of one word are ignored). The drift check asks whisper for word times
+  (`word_timestamps=True`) and keeps them for the take they belong to.
+- **Whisper stays loaded**: `whisper_worker.py` is one child process that answers one take per
+  line, so only the first take pays for loading the model. The booth keeps the old hang
+  protection: a take that outlasts its timeout gets the child killed and the next take starts a
+  new one, and a crash is reported as that take's error. The child is replaced every 40 takes,
+  and stopped during a render and after 15 idle minutes. Loaded, it holds about 2.3 GB.
+- `GET /pauses?seg=N` lists the cuts. `words` is `transcript` (each cut then has `char`, the
+  offset in the card text where the unread words start), `pending`, `deferred` (a render is
+  running) or `none` (no word times are coming: drift is off or failed). Asking moves the card to
+  the front of the drift queue, and queues it once more if its take was never transcribed with
+  word times (a take restored from an earlier session). `POST /save?seg=N&cut=T&len=L` joins a
+  pickup; `/save` without `cut` is unchanged.
 
-Test: `PYTHONPATH=src ~/myenv/bin/python3.12 tools/test_booth_flub.py` (synthetic audio, no mic
-and no browser).
+Tests: `PYTHONPATH=src ~/myenv/bin/python3.12 tools/test_booth_flub.py` (synthetic audio, no mic
+and no browser) and `tools/test_whisper_worker.py` (the kept-loaded child: hang, crash, error,
+recycle, with a stand-in that loads no model).
