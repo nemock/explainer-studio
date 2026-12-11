@@ -7,7 +7,8 @@ Synthetic speech (noise bursts = words, quiet gaps = pauses) through the real bo
 over HTTP, as the webm/opus the browser sends. No mic, no browser, whisper stubbed out.
 Covers the cut points, the join (pause length, no click, untouched audio before the cut),
 the takes archive, the text stamp, QC and drift on the joined file, and the failures that
-must leave the card's take alone.
+must leave the card's take alone. Then the highlight: where each cut falls in the card text,
+first estimated from his reading rate, then taken from whisper's word times.
 """
 import json
 import os
@@ -36,12 +37,20 @@ from explainer2.project import Project              # noqa: E402
 SR = 48000
 CARDS = {0: "The first line reads well. The second line is the one he flubs.", 1: "Another card."}
 HEARD = []                  # (stem, seconds) of every file whisper was given
+WORDS = [True]              # whisper returns word times (False: text only, as a stub would)
 rng = np.random.default_rng(7)
 
 
 def fake_transcribe(path, model, timeout):
+    """Card 1 read as the synthetic take reads it: five words over 1.0-3.0 s, eight over 3.5-5.5."""
     HEARD.append((Path(path).stem, round(sf.info(path).duration, 2)))
-    return CARDS[0]
+    if not WORDS[0]:
+        return CARDS[0]
+    t = recorder.Transcript(CARDS[0])
+    ws = CARDS[0].split()
+    t.words = ([[w, 1.0 + i * 0.4, 1.3 + i * 0.4] for i, w in enumerate(ws[:5])]
+               + [[w, 3.5 + i * 0.25, 3.7 + i * 0.25] for i, w in enumerate(ws[5:])])
+    return t
 
 
 recorder._transcribe_isolated = fake_transcribe
@@ -120,7 +129,30 @@ class Booth:
         self.wait(lambda: (self.card()["drift"] or {}).get("status") == "done")
 
 
+def text_checks():
+    """Where a cut falls in the card text, without the booth."""
+    text = "Kodak is making microfilm again. Libraries have used it for decades. The new film goes on sale next year."
+    end = lambda w: text.index(w) + len(w)
+    # The estimate: seconds of speech x his reading rate, snapped to punctuation, never backwards.
+    cands = [{"t": 9.0, "spoken": 4.6}, {"t": 5.0, "spoken": 4.1}, {"t": 2.4, "spoken": 2.0}]
+    flub.estimate_chars(text, cands)
+    assert [c["char"] for c in cands] == [end("decades."), end("decades."), end("again.")], cands
+    assert flub.estimate_chars("", [{"t": 1.0, "spoken": 1.0}]) == [{"t": 1.0, "spoken": 1.0}]
+    # The transcript: an ad-lib before the card, and a sentence stopped after "goes" and read
+    # again. A cut in that stop keeps "...The new film goes", so he picks up at "on sale".
+    heard = "OK this is fun".split() + text.split()[:11] + "The new film goes".split() + text.split()[11:]
+    words, t = [], 0.0
+    for w in heard:
+        words.append([" " + w, t, t + 0.3])
+        t += 0.4 if w[-1] not in ".," else 0.9
+    at = lambda w, n=0: [x for x in words if x[0].strip() == w][n][2] + 0.05
+    cands = [{"t": at("year.")}, {"t": at("goes", 0)}, {"t": at("decades.")}, {"t": at("again.")}, {"t": at("fun")}]
+    flub.transcript_chars(text, words, cands)
+    assert [c["char"] for c in cands] == [len(text), end("goes"), end("decades."), end("again."), 0], cands
+
+
 def main():
+    text_checks()
     with tempfile.TemporaryDirectory() as td:
         pdir = Path(td) / "2026-12-10_flub_test"
         vdir = pdir / "voiceover"
@@ -153,6 +185,15 @@ def main():
         assert len(c) == 2, c
         near(c[0]["t"], 5.9); near(c[0]["len"], flub.MAX_PAUSE); assert c[0]["kind"] == "paragraph"
         near(c[1]["t"], 3.25); near(c[1]["len"], 0.5); assert c[1]["kind"] == "sentence"
+        #    Each cut says where the unread words begin: an estimate until whisper is done.
+        p = b.call("/pauses?seg=0")[1]
+        assert p["words"] in ("pending", "transcript") and all(isinstance(x["char"], int) for x in p["candidates"]), p
+        if p["words"] == "pending":
+            assert p["candidates"][0]["char"] >= p["candidates"][1]["char"] > 0, p
+        b.checked()
+        p = b.call("/pauses?seg=0")[1]
+        assert p["words"] == "transcript", p
+        assert [x["char"] for x in p["candidates"]] == [len(CARDS[0]), len("The first line reads well.")], p
 
         # 4. The pickup, after a slow 1.2 s start, joined at the sentence pause.
         b.checked(); HEARD.clear()
@@ -218,13 +259,18 @@ def main():
         assert b.call(f"/save?seg=0&cut={c[1]['t']}&len=0.5", webm(pickup))[1]["ok"]
         assert "recorded against older card text" in b.card()["needs"], b.card()["needs"]
 
-        # 11. An ordinary save still replaces the take and archives the old one.
+        # 11. An ordinary save still replaces the take and archives the old one. Whisper gives
+        #     text only this time: the last take's word times are not reused, and no transcript
+        #     is coming, so the highlight stays an estimate ("none").
+        WORDS[0] = False
         prev = read(cur)
         assert b.call("/save?seg=0", webm(audio(("r", .5), ("w", 2.0))))[1]["ok"]
         near(sf.info(str(cur)).duration, 2.5)
         last = max(int(p.name.split("take")[1][:-4]) for p in vdir.glob("seg_000.take*.wav"))
         assert np.array_equal(read(vdir / f"seg_000.take{last}.wav"), prev)
         assert b.card()["needs"] == []
+        b.checked()
+        assert b.call("/pauses?seg=0")[1]["words"] == "none"
 
         b.call("/done", b"")
         b.thread.join(30)

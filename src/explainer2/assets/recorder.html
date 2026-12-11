@@ -151,6 +151,16 @@
   #cutMsg { font:500 14px var(--mono); color:var(--warn); }
   #cutWave { display:block; width:100%; height:56px; margin:10px 0; }
   #cutKeys { font-size:13px; color:#B7C1CC; }
+  /* the pickup records in the same bar: only its colour and words change, nothing moves */
+  #cutBar.rec { border-color:var(--red); background:#1A0B0E; }
+  #cutBar.rec #cutMsg { color:#FFD5D9; }
+  #cutBar.rec #cutMsg::before { content:""; display:inline-block; width:10px; height:10px; margin-right:9px; border-radius:50%;
+    background:var(--red); box-shadow:0 0 12px var(--red); animation:blink 1.2s infinite; }
+  #focus.pickup #recDot { display:none; }
+  #focus.pickup #fBottom { opacity:1; }
+  /* words a cut keeps; the blue matches the kept part of the waveform. No padding: nothing reflows */
+  .read { background:rgba(58,143,176,.30); color:#B9CBD8; border-radius:4px;
+    -webkit-box-decoration-break:clone; box-decoration-break:clone; }
   /* slide mini-preview */
   #slidePrev { position:absolute; right:22px; bottom:20px; z-index:3; width:250px; aspect-ratio:16/9;
     background:radial-gradient(120% 120% at 50% 30%, #0F1A22 0%, #080B0F 70%); border:1px solid var(--line2); border-radius:10px;
@@ -287,7 +297,10 @@ let focusEntered = false, session = {}, slideCache = {}, contAudio = null, rtBus
 let pendingAdvance = false;   // Enter mid-record = stop + keep + auto-advance once saved
 let pendingRetake = false;    // R mid-record = stop + immediately re-record the SAME card
 let flubId = null;            // F pressed on this card: open cut mode once its take has saved
-let cut = null;               // cut mode: { id, buf, cands, i, preroll, src }
+let cut = null;               // cut mode: { id, buf, cands, i, preroll, src, words }
+let pick = null;              // a pickup recording: { id, t } (the cut bar stays up while it runs)
+let pinnedId = null;          // card whose text is held in place from F until the pickup is saved
+let wordsPoll = null;         // re-asks /pauses until the take's transcript replaces the estimate
 const WPM = 150;
 const $ = id => document.getElementById(id);
 
@@ -480,7 +493,11 @@ const needsMic = s => s.recorded && !s.approved && (s.needs || []).length > 0;
 function escHtml(t) {
   return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-function sayHtml(s) {
+function sayHtml(s, read = null) {
+  // read = text offset where the words still to read begin: everything before it is wrapped
+  // in .read (flub: the words the cut keeps)
+  if (read !== null && read > 0)
+    return `<span class="read">${sayHtml({ ...s, text: s.text.slice(0, read) })}</span>${sayHtml({ ...s, text: s.text.slice(read) })}`;
   let h = escHtml(s.text);
   (s.say || []).forEach(([name, ph]) => {
     const n = escHtml(name);
@@ -605,6 +622,12 @@ function focusSeg() { return segs[fIdx]; }
 function focusRender() {
   const s = focusSeg();
   if (!s) return;
+  if (pinnedId === s.id) {                     // flub in progress: only the status line may change
+    const st = $('fStatus');
+    st.innerHTML = activeId === s.id ? '<kbd>F</kbd> flub' : savingId === s.id ? 'Saving…' : '';
+    st.className = 'none';
+    return;
+  }
   $('fCount').textContent = `CARD ${fIdx + 1} / ${segs.length}`;
   $('fSlide').textContent = s.slide + (s.beat ? ` · ${s.beat}` : '');
   $('fEdited').style.display = s.edited ? '' : 'none';
@@ -703,6 +726,7 @@ function recClockStart(expected, from = 0) {
   recTick = setInterval(() => {
     const t = (Date.now() - recT0) / 1000;
     $('recClock').textContent = fmtT(t);
+    if (pick) $('cutMsg').textContent = `Recording from ${fmtT(pick.t)} · ${fmtT(t)}`;
     const p = $('pace');
     p.textContent = `/ ~${fmtT(expected)}`;
     p.className = t > expected * 1.35 ? 'over' : '';
@@ -727,7 +751,10 @@ async function startRec(id, punch = null) {
   rec.onstop = async () => {
     const blob = new Blob(chunks, { type: 'audio/webm' });
     activeId = null; savingId = id;
-    $('focus').classList.remove('recording'); document.body.classList.remove('rec');
+    $('focus').classList.remove('recording', 'pickup'); document.body.classList.remove('rec');
+    // a pickup keeps its view until it is saved; Enter and R leave it at once
+    if (punch && (pendingAdvance || pendingRetake)) endPick();
+    else if (punch) $('cutMsg').textContent = 'Saving the pickup…';
     if (recTick) { clearInterval(recTick); recTick = null; $('pace').textContent = ''; }
     // Enter-mid-record: advance IMMEDIATELY (the save runs in the background).
     // Waiting for the save created a ~1s dead window where the operator's next
@@ -779,11 +806,17 @@ async function startRec(id, punch = null) {
         alert(`The pickup for card ${id + 1} was NOT joined (${why || 'see booth log'}). The take from before it is unchanged: press F on that card to try again.`);
       // a pickup that failed to join left the earlier take in place, so F can cut that again
       if (flubbed && (ok || punch)) openCut(id);
+      else if (flubbed) unpin();
+      else if (punch) endPick();
     }
   };
   rec.start();
   const s = segs.find(x => x.id === id);
-  if (view === 'focus') { $('focus').classList.add('recording'); recClockStart(readTime(s ? s.text : ''), punch ? punch.t : 0); }
+  if (view === 'focus') {
+    $('focus').classList.add('recording');
+    if (punch) $('focus').classList.add('pickup');
+    recClockStart(readTime(s ? s.text : ''), punch ? punch.t : 0);
+  }
   document.body.classList.add('rec');
   render(); if (view === 'focus') focusRender();
   const el = $('seg' + id);
@@ -801,28 +834,84 @@ async function toggle(id) {
    short pre-roll and records; that pickup is joined onto the take at the cut (flub.py). */
 function flub(s) {
   if (cdTimer || contAudio) return;
-  if (activeId === s.id) { flubId = s.id; stopRec(); }
-  else if (savingId === s.id) flubId = s.id;
+  if (activeId === s.id) { pin(s.id); flubId = s.id; stopRec(); }
+  else if (savingId === s.id) { pin(s.id); flubId = s.id; }
   else if (activeId !== null) return;
   else if (s.recorded) openCut(s.id);
   else flashStatus('Nothing to cut yet — press R to record');
 }
+/* Hold the card text where it is: from F, through choosing the cut and the pickup, until the
+   pickup is saved. The text is centred by an auto margin, so a bar opening below it or the
+   player appearing under it would move every line; a fixed top margin keeps each word put. */
+function pin(id) {
+  if (pinnedId === id || view !== 'focus' || (focusSeg() || {}).id !== id) return;
+  const fi = $('fInner'), y = fi.getBoundingClientRect().top;
+  fi.style.margin = '0';
+  fi.style.marginTop = Math.max(0, y - fi.getBoundingClientRect().top) + 'px';
+  pinnedId = id;
+}
+function unpin() {
+  if (pinnedId === null) return;
+  pinnedId = null;
+  $('fInner').style.margin = '';
+  if (view === 'focus') focusRender();
+}
+function highlight(id, char) {                 // mark the words before `char` as read
+  const s = segs.find(x => x.id === id);
+  if (!s || view !== 'focus' || (focusSeg() || {}).id !== id) return;
+  $('fText').innerHTML = sayHtml(s, char);
+  const r = $('fText').querySelector('.read');
+  if (!r) return;
+  const rs = r.getClientRects(), end = rs[rs.length - 1], box = $('fScroll').getBoundingClientRect();
+  if (end && (end.bottom > box.bottom || end.top < box.top))   // scroll only when the cut is out of sight
+    $('fScroll').scrollTop += end.top - (box.top + box.height / 2);
+}
+function endPick() {                           // the pickup is over: back to the normal card view
+  if (!pick) return;
+  pick = null;
+  $('cutBar').classList.remove('on', 'rec');
+  unpin();
+}
+function stopWordsPoll() { if (wordsPoll) { clearTimeout(wordsPoll); wordsPoll = null; } }
+function pollWords(id, buf) {                  // swap the estimate for the transcript once it lands
+  stopWordsPoll();
+  wordsPoll = setTimeout(async () => {
+    wordsPoll = null;
+    if (!cut || cut.id !== id || cut.buf !== buf || cut.preroll) return;
+    let j = null;
+    try { j = await fetch('/pauses?seg=' + id).then(r => r.json()); } catch (e) {}
+    if (!cut || cut.id !== id || cut.buf !== buf || cut.preroll) return;
+    if (j && j.words === 'transcript' && j.candidates.length === cut.cands.length) {
+      j.candidates.forEach((c, n) => { cut.cands[n].char = c.char; });
+      cut.words = 'transcript';
+      showCut(false);
+    } else if (!j || j.words === 'pending') pollWords(id, buf);
+    else { cut.words = j.words; showCut(false); }
+  }, 1500);
+}
 async function openCut(id) {
   const ready = () => !cut && view === 'focus' && (focusSeg() || {}).id === id && activeId === null && savingId !== id && !cdTimer;
-  if (!ready()) return;
+  const leave = () => { if (cut) return; pick = null; $('cutBar').classList.remove('on', 'rec'); unpin(); };  // never another open cut
+  if (!ready()) return leave();
+  pin(id);
   document.querySelectorAll('audio').forEach(a => a.pause());
-  let cands, buf;
+  let cands, words, buf;
   try {
     await ensureMic();
-    cands = (await fetch('/pauses?seg=' + id).then(r => r.json())).candidates;
+    const j = await fetch('/pauses?seg=' + id).then(r => r.json());
+    cands = j.candidates; words = j.words;
     buf = await audioCtx.decodeAudioData(await fetch('/clip?seg=' + id, { cache: 'no-store' }).then(r => r.arrayBuffer()));
   } catch (e) { console.error('flub', e); }
-  if (!ready()) return;                      // moved on while it loaded
-  if (!cands || !buf) { flashStatus('Could not open the take to cut it — R re-records the card', 4000); return; }
-  if (!cands.length) { flashStatus('No pause before the flub — R re-records the card', 4000); return; }
-  cut = { id, buf, cands, i: 0, preroll: false, src: null };
+  if (!ready()) return leave();              // moved on while it loaded
+  if (!cands || !buf) { leave(); flashStatus('Could not open the take to cut it — R re-records the card', 4000); return; }
+  if (!cands.length) { leave(); flashStatus('No pause before the flub — R re-records the card', 4000); return; }
+  pick = null;                               // a pickup that was flubbed again hands its bar on
+  cut = { id, buf, cands, i: 0, preroll: false, src: null, words };
+  $('cutBar').classList.remove('rec');
+  $('cutKeys').innerHTML = CUT_KEYS;
   $('cutBar').classList.add('on');
   showCut();
+  if (words === 'pending') pollWords(id, buf);
 }
 function cutPlay(from, onend) {              // play the take from `from` up to the chosen cut
   if (cut.src) { cut.src.onended = null; cut.src.stop(); }
@@ -831,10 +920,12 @@ function cutPlay(from, onend) {              // play the take from `from` up to 
   src.onended = () => { if (cut && cut.src === src) { cut.src = null; if (onend) onend(); } };
   src.start(0, at, t - at);
 }
-function showCut() {
+function showCut(play = true) {
   const c = cut.cands[cut.i], d = cut.buf.duration;
   $('cutMsg').textContent = cut.preroll ? 'Pre-roll… read on from the cut'
-    : `Cut ${cut.i + 1} of ${cut.cands.length} at ${fmtT(c.t)} · ${c.kind} pause · drops the last ${(d - c.t).toFixed(1)} s`;
+    : `Cut ${cut.i + 1} of ${cut.cands.length} at ${fmtT(c.t)} · ${c.kind} pause · drops the last ${(d - c.t).toFixed(1)} s`
+      + (cut.words === 'transcript' ? '' : cut.words === 'pending' ? ' · highlight is a guess until the transcript is in' : ' · highlight is a guess');
+  if (!cut.preroll && c.char !== undefined) highlight(cut.id, c.char);
   const cv = $('cutWave'), g = cv.getContext('2d'), W = cv.width, H = cv.height, N = 500, x = cut.buf.getChannelData(0), k = Math.floor(x.length / N);
   g.clearRect(0, 0, W, H);
   for (let n = 0; n < N; n++) {
@@ -844,25 +935,38 @@ function showCut() {
     g.fillRect(n / N * W, (H - h) / 2, W / N - 1, h);
   }
   cut.cands.forEach((o, j) => { const on = j === cut.i; g.fillStyle = on ? '#FFB547' : '#FFB54766'; g.fillRect(o.t / d * W - (on ? 3 : 1), 0, on ? 6 : 2, H); });
-  if (!cut.preroll) cutPlay(c.t - 4);
+  if (!cut.preroll && play) cutPlay(c.t - 4);
 }
 function closeCut() {
   flubId = null;
+  stopWordsPoll();
   if (!cut) return;
   if (cut.src) { cut.src.onended = null; cut.src.stop(); }
   cut = null;
-  $('cutBar').classList.remove('on');
+  $('cutBar').classList.remove('on', 'rec');
+  unpin();
 }
+const CUT_KEYS = $('cutKeys').innerHTML;
+const PICK_KEYS = '<kbd>Space</kbd> stop · <kbd>Enter</kbd> keep and next card · <kbd>F</kbd> flub again · <kbd>R</kbd> record the whole card again';
 function punchIn() {
+  stopWordsPoll();
   cut.preroll = true; showCut();
   const id = cut.id, c = cut.cands[cut.i];
-  cutPlay(c.t - 2.5, () => { closeCut(); startRec(id, { t: c.t, len: c.len }); });
+  cutPlay(c.t - 2.5, () => {
+    // the pickup records in this same view: the bar turns red and the highlight stays at the cut
+    cut = null;
+    pick = { id, t: c.t };
+    $('cutBar').classList.add('rec');
+    $('cutMsg').textContent = `Recording from ${fmtT(c.t)}`;
+    $('cutKeys').innerHTML = PICK_KEYS;
+    startRec(id, { t: c.t, len: c.len });
+  });
 }
 function cutKey(e) {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key.toLowerCase();
   e.preventDefault();                        // every other key waits until the cut is settled
-  if (k === 'escape') { closeCut(); focusRender(); return; }
+  if (k === 'escape') { closeCut(); return; }
   if (cut.preroll || e.repeat) return;
   if (k === 'r') punchIn();
   else if (k === ' ' || k === 'p') cutPlay(cut.cands[cut.i].t - 4);

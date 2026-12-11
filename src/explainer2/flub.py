@@ -10,6 +10,9 @@ check. Measured 2026-12-10 on real booth takes, the room is about -75 dB but the
 sentences are about -55 (breath, reverb), so a room + 12 dB threshold missed nearly every
 sentence pause; voice - 18 dB finds them, in a noisier take too.
 """
+import difflib
+import re
+
 import numpy as np
 import soundfile as sf
 
@@ -21,6 +24,8 @@ MIN_PAUSE = 0.25
 BLIP = 0.08           # a click or lip smack this short does not split a pause
 MAX_PAUSE = 0.8       # longest pause kept at a join: hunting for your place is not pacing
 MIN_LEAD = 0.15       # always kept before the first sound of a pickup
+RATE = 14.0           # letters per second of speech: median of 309 verbatim takes, Dec 2026
+OFF_PUNCT = 25        # letters an estimate must gain before it lands between unpunctuated words
 
 
 class NoVoice(ValueError):
@@ -50,31 +55,107 @@ def _voice(db, thr):
     return (sound[0][0], sound[-1][1]) if sound else None
 
 
-def pauses(path):
-    """Cut points in a take, nearest the end first: [{"t", "len", "kind"}]. `t` is where to
-    cut and `len` the pause the join will keep. The silence before the first word and after
-    the last one (with the thunk of the key that stopped the take) are not candidates."""
+def _gaps(path):
+    """(first, last, [(a, b)] pause frame ranges inside the voice), or None if no voice."""
     db = _levels(path)
     if not len(db):
-        return []
+        return None
     thr = _threshold(db)
     voice = _voice(db, thr)
     if not voice:
-        return []
+        return None
     first, last = voice
     quiet = db < thr
     for a, b in _runs(~quiet):
         if (b - a) * FRAME <= BLIP:
             quiet[a:b] = True
-    out = []
-    for a, b in _runs(quiet):
+    return first, last, [(a, b) for a, b in _runs(quiet)
+                         if a > first and b < last and (b - a) * FRAME >= MIN_PAUSE]
+
+
+def pauses(path):
+    """Cut points in a take, nearest the end first: [{"t", "len", "kind", "spoken"}]. `t` is
+    where to cut and `len` the pause the join will keep; `spoken` is the seconds of speech
+    before the cut, pauses left out. The silence before the first word and after the last
+    one (with the thunk of the key that stopped the take) are not candidates."""
+    g = _gaps(path)
+    if not g:
+        return []
+    first, _, gaps = g
+    out, paused = [], 0
+    for a, b in gaps:
         ln = (b - a) * FRAME
-        if a <= first or b >= last or ln < MIN_PAUSE:
-            continue
         keep = min(ln, MAX_PAUSE)
         out.append({"t": round(a * FRAME + keep / 2, 3), "len": round(keep, 3),
-                    "kind": "paragraph" if ln >= 0.7 else "sentence"})
+                    "kind": "paragraph" if ln >= 0.7 else "sentence",
+                    "spoken": round((a - first - paused) * FRAME, 2)})
+        paused += b - a
     return out[::-1]
+
+
+def spoken_seconds(path):
+    """Seconds of speech in a take, pauses left out (calibrates the reading rate)."""
+    g = _gaps(path)
+    return (g[1] - g[0] - sum(b - a for a, b in g[2])) * FRAME if g else 0.0
+
+
+# ---------------------------------------------------------------- where the cut is in the text
+# The booth highlights the words read before a cut, so the operator sees where to pick up.
+# Two answers, the first instant and the second exact:
+#   estimate    seconds of speech before the cut x his reading rate, snapped to the nearest
+#               punctuation (a pause is usually where the script has a comma or a full stop)
+#   transcript  whisper's word times for this take, matched to the script's words
+
+def _letters(tok):
+    return len(re.sub(r"[^A-Za-z0-9]", "", tok))
+
+
+def _tokens(text):
+    return list(re.finditer(r"\S+", text or ""))
+
+
+def estimate_chars(text, cands, rate=RATE):
+    """Set c["char"] on each cut: the text offset where the unread words begin. Later cuts
+    never land before earlier ones."""
+    toks = _tokens(text)
+    if not toks:
+        return cands
+    ends, n = [], 0
+    for m in toks:
+        n += _letters(m.group())
+        ends.append((n, m.end(), bool(re.search(r"[,.;:?!\u2014\u2013-]['\")\u2019\u201d]*$", m.group()))))
+    floor = 0
+    for c in sorted(cands, key=lambda c: c["t"]):
+        want = c.get("spoken", 0) * rate
+        best = min((e for e in ends if e[1] >= floor),
+                   key=lambda e: abs(e[0] - want) + (0 if e[2] else OFF_PUNCT), default=ends[-1])
+        c["char"] = floor = best[1]
+    return cands
+
+
+def _norm(tok):
+    from .media.adlib import _norm_words
+    return _norm_words(tok)
+
+
+def transcript_chars(text, words, cands):
+    """Set c["char"] from whisper's word times ([[word, start, end], ...]) for this take: the
+    end of the last script word in what was said before the cut. Only the words before the cut
+    are matched, so a sentence read twice cannot pull the first reading's words to the second.
+    Words he added are ignored, and so are one-word matches, so a stray "the" cannot move the
+    highlight to the far end of the card."""
+    script, ends = [], []
+    for m in _tokens(text):
+        for w in _norm(m.group()):
+            script.append(w)
+            ends.append(m.end())
+    heard = [(x, (a + b) / 2) for w, a, b in words for x in _norm(w)]
+    for c in cands:
+        said = [x for x, mid in heard if mid <= c["t"]]
+        sm = difflib.SequenceMatcher(None, script, said, autojunk=False)
+        hit = [blk.a + blk.size - 1 for blk in sm.get_matching_blocks() if blk.size >= 2]
+        c["char"] = ends[max(hit)] if hit else 0
+    return cands
 
 
 def join(base, pickup, cut, pause, out):

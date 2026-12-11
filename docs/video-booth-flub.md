@@ -2,7 +2,8 @@
 
 Fix one line without redoing the card. Same idea and keys as the audiobook booth
 ([audiobook-booth.md](audiobook-booth.md)), for the per-card booth (`recorder.py`,
-`assets/recorder.html`). Operator request, 2026-12-10.
+`assets/recorder.html`). Operator request, 2026-12-10; the held view and the highlight,
+2026-12-11.
 
 ## In the chair (Focus Mode)
 
@@ -21,6 +22,35 @@ Every other key waits until you press R or Esc. F also works on a card that is a
 recorded, when you notice the flub after stopping, and inside a pickup. While a pickup is
 recording, Space, Enter and R do what they do in any take: stop, keep and roll the next card,
 restart the whole card.
+
+**The screen holds still** from F until the pickup is saved. The card text stays where it was
+when you pressed F: the cut bar opens below it without moving a line, and no player or status
+appears under it. The pickup records in the same view. The cut bar turns red and shows
+"Recording from 0:18" with a running clock, and its keys change to the ones a take uses. The
+normal card view comes back once the pickup is saved, or at once if you press Enter (next card)
+or R (restart the card).
+
+**Words already read are highlighted** in blue, the same blue as the kept part of the waveform.
+← and → move the highlight with the cut, so the first white word is where you start reading.
+The highlight stays where it was for the whole pickup. It does not follow you while you read;
+that would need live speech recognition, which the booth does not have.
+
+The highlight comes from two places:
+
+- **Right away, an estimate**: the seconds of speech before the cut, times a reading rate of 14
+  letters a second, moved to the nearest comma or full stop. The bar says "highlight is a guess
+  until the transcript is in". An ad-lib before the card's text, or a long stumble, puts the
+  estimate a clause or more too far.
+- **Once the drift check has transcribed the take, the transcript**: whisper's word times,
+  matched against the card. The highlight moves to the real spot and the bar drops the note.
+  That takes about as long as the take on a quiet machine, and nearer twice that while other
+  work is running (45 s for a 25 s take on 2026-12-11). Takes waiting in the drift queue ahead
+  of this one add to it. A card restored from an earlier session has no word times, so its
+  highlight stays an estimate.
+
+The transcript only counts what was said before the cut. A cut after a sentence read with a
+word missing highlights that sentence as read, because the kept audio has it: pick an earlier
+cut.
 
 ## What lands on disk
 
@@ -47,8 +77,14 @@ before the cut. Tick Approve take if it does say the card.
   offered, so the thunk of the F key cannot pass for a pause.
 - **Join** keeps the original pause length, up to 0.8 s, by trimming the pickup's lead-in.
   There is an 8 ms fade on each side. Everything before the cut is copied sample for sample.
-- `GET /pauses?seg=N` lists the cuts. `POST /save?seg=N&cut=T&len=L` joins a pickup; `/save`
-  without `cut` is unchanged.
+- **Highlight**: `estimate_chars` (reading rate, snapped to punctuation, never backwards) and
+  `transcript_chars` (the words heard before the cut, matched to the card's words; matches of
+  one word are ignored). The drift worker asks whisper for word times
+  (`word_timestamps=True`, no measurable extra cost) and keeps them for the take they belong to.
+- `GET /pauses?seg=N` lists the cuts, each with `char`, the offset in the card text where the
+  unread words start, and `words`: `transcript`, `pending` (an estimate, the transcript is on its
+  way) or `none` (an estimate, and no transcript is coming). `POST /save?seg=N&cut=T&len=L`
+  joins a pickup; `/save` without `cut` is unchanged.
 
 Test: `PYTHONPATH=src ~/myenv/bin/python3.12 tools/test_booth_flub.py` (synthetic audio, no mic
 and no browser).

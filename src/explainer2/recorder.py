@@ -68,6 +68,12 @@ FFMPEG = _resolve_tool("ffmpeg")
 FFPROBE = _resolve_tool("ffprobe")
 
 
+class Transcript(str):
+    """A take's transcript text, with whisper's word times on `.words` ([[word, start, end],
+    ...]). A str, so every caller that wants only the text keeps working."""
+    words = ()
+
+
 def _transcribe_isolated(wav_path, model, timeout):
     """Transcribe one take in a CHILD process with a hard timeout.
 
@@ -76,14 +82,20 @@ def _transcribe_isolated(wav_path, model, timeout):
     behind the stuck GIL). Running it in a subprocess means a hang is killed by the
     timeout and the server never notices, and each take gets a clean process free of
     any Metal/GPU state that accumulates across runs. Raises subprocess.TimeoutExpired
-    on hang (the caller marks the take errored and moves on)."""
+    on hang (the caller marks the take errored and moves on). Word times cost nothing
+    measurable on top (2026-12-11) and let Flub show which words a cut keeps."""
     code = ("import sys, json, mlx_whisper; "
-            "print(json.dumps(mlx_whisper.transcribe(sys.argv[1], path_or_hf_repo=sys.argv[2])['text']))")
+            "r = mlx_whisper.transcribe(sys.argv[1], path_or_hf_repo=sys.argv[2], word_timestamps=True); "
+            "print(json.dumps({'text': r['text'], 'words': [[w['word'], w['start'], w['end']] "
+            "for s in r.get('segments', []) for w in s.get('words', [])]}))")
     r = subprocess.run([sys.executable, "-c", code, wav_path, model],
                        capture_output=True, text=True, timeout=timeout)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or "transcribe failed").strip()[:200])
-    return json.loads(r.stdout.strip()).strip()
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    t = Transcript(out["text"].strip())
+    t.words = out.get("words") or []
+    return t
 
 
 def _split_say(note):
@@ -335,6 +347,7 @@ def run(proj, open_browser=True):
     backed_up = set()                # files already snapshotted to .pre-booth.bak this session
     qc_cache = {}                    # stem -> (mtime, qc dict)
     drift_state = {}                 # stem -> {"status": ..., "drift": float, "asr_text": str}
+    words_state = {}                 # stem -> {"sig": take_sig, "words": [[w, start, end]]} (flub highlight)
     drift_q = queue.Queue()
     drift_enabled = os.environ.get("EXPLAINER_BOOTH_NO_DRIFT", "") != "1"
     roomtone = {}                    # analysis of voiceover/roomtone.wav
@@ -531,6 +544,8 @@ def run(proj, open_browser=True):
                 d = _drift(c["text"] if c else "", asr)
                 # a re-take may have landed mid-transcription — only publish if still current
                 if take_sig(f) == sig:
+                    if getattr(asr, "words", None):
+                        words_state[st] = {"sig": sig, "words": list(asr.words)}
                     drift_state[st] = {"status": "done", "drift": d, "asr_text": asr}
                     save_transcript(work_dir, f, sig, asr)   # survives a relaunch
                 else:
@@ -642,6 +657,28 @@ def run(proj, open_browser=True):
         if st and drift_state.get(st, {}).get("status") == "done":
             drift_enqueue(sid)
         return True
+
+    def cut_points(sid):
+        """/pauses: the cut points of this card's take, each with `char`, the offset in the
+        card text where the words still to read begin. `words` says where `char` came from:
+        "transcript" (whisper's word times for this take), "estimate" (his reading rate,
+        while the transcript is "pending"), or the estimate for good ("none": no transcript
+        is coming)."""
+        from .media.adlib import take_sig
+        f = wav(sid)
+        cands = flub.pauses(f)
+        text = (card(sid) or {}).get("text", "")
+        st = cur["stem"][sid]
+        ws = words_state.get(st)
+        try:
+            if ws and ws["sig"] == take_sig(f):
+                return {"candidates": flub.transcript_chars(text, ws["words"], cands),
+                        "words": "transcript"}
+        except Exception as e:                       # a bad match must not cost the cut
+            print(f"FLUB: word match failed for card {sid + 1}: {e!r}", flush=True)
+        busy = drift_state.get(st, {}).get("status") in ("queued", "running", "deferred")
+        return {"candidates": flub.estimate_chars(text, cands),
+                "words": "pending" if drift_enabled and busy else "none"}
 
     def take_list(sid):
         st = cur["stem"][sid]
@@ -798,7 +835,7 @@ def run(proj, open_browser=True):
                 if sid not in cur["stem"] or not recorded(sid):
                     return self._send(404, b"{}")
                 try:
-                    self._send(200, json.dumps({"candidates": flub.pauses(wav(sid))}))
+                    self._send(200, json.dumps(cut_points(sid)))
                 except Exception as e:
                     print(f"FLUB: no pauses for card {sid + 1}: {e!r}", flush=True)
                     self._send(500, b"{}")
