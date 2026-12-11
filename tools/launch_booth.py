@@ -45,7 +45,11 @@ isn't open. On a successful start — including the idempotent "already open for
 this project" path — the launcher pops the booth URL as a Chrome tab. If a
 Chrome window is named "Voice Booth" (Chrome's Window > Name Window…), the tab
 opens there and that window comes forward (one AppleScript call, operator
-request 2026-12-11). Otherwise it falls back to macOS `open`
+request 2026-12-11). With no such window, the tab goes to the window the
+launcher opened for the last booth, or to a new window whose id is saved in
+~/Library/Application Support/explainer2/booth_window_id (Chrome can't name a
+window from a script; the operator can name it by hand). If Chrome isn't running
+or AppleScript is refused, it falls back to macOS `open`
 (`open -a "Google Chrome" <url>`, then plain `open`), which lands the tab in
 whichever window was last in front. No other browser automation, no control
 over the tab after it appears. Best-effort — a failed open never fails the
@@ -318,48 +322,97 @@ def _write_origin(proj):
 
 
 BOOTH_WINDOW = "Voice Booth"   # the operator's named Chrome window (2026-12-11)
+# Chrome's AppleScript can't name a window (its name is read-only), so when there is
+# no "Voice Booth" window the launcher opens a new one and remembers its id here.
+# Ids last until Chrome quits; after a restart the next booth opens a fresh window.
+BOOTH_WINDOW_ID_FILE = (Path.home() / "Library" / "Application Support" / "explainer2"
+                        / "booth_window_id")
 
-# The URL comes in as argv, never spliced into the script text.
+# argv: url, remembered window id ("" if none). Neither is spliced into the text.
+# Order: the window named BOOTH_WINDOW, then the remembered window, then a new one.
+# The window is addressed as `window id N` throughout: `set index` on the loop
+# variable is silently ignored by Chrome (measured 2026-12-11), by id it raises.
 _BOOTH_WINDOW_SCRIPT = f'''on run argv
     set u to item 1 of argv
+    set rid to item 2 of argv
     tell application "Google Chrome"
+        set wid to missing value
+        set how to ""
         repeat with w in windows
             if name of w is "{BOOTH_WINDOW}" then
-                tell w to make new tab with properties {{URL:u}}
-                set index of w to 1
-                activate
-                return "ok"
+                set wid to id of w
+                set how to "named"
+                exit repeat
             end if
         end repeat
+        if wid is missing value and rid is not "" then
+            repeat with w in windows
+                if (id of w as text) is rid then
+                    set wid to id of w
+                    set how to "kept"
+                    exit repeat
+                end if
+            end repeat
+        end if
+        if wid is missing value then
+            set wid to id of (make new window)
+            set URL of active tab of window id wid to u
+            set how to "new"
+        else
+            tell window id wid to make new tab with properties {{URL:u}}
+        end if
+        set index of window id wid to 1
+        activate
+        return how & " " & (wid as text)
     end tell
-    return "missing"
 end run'''
 
 
 def _tab_in_booth_window(url):
-    """Open `url` as a new tab in the Chrome window named BOOTH_WINDOW and bring it
-    forward. True only if that window existed and took the tab. Only runs while
-    Chrome is already up: no window named "Voice Booth" can exist otherwise, and the
-    `open` fallback launches Chrome the usual way. Any failure (no window, Automation
-    permission denied from a background launch, timeout) returns False."""
+    """Open `url` as a new tab in the booth's own Chrome window and bring it forward:
+    the window named BOOTH_WINDOW, else the window this launcher opened last time,
+    else a new window (whose id is saved for next time). Returns a short description
+    of where the tab went, or None to fall back to `open`. Only runs while Chrome is
+    already up (launching it from AppleScript races session restore, which may bring
+    back the named window). Any failure (Automation permission denied from a
+    background launch, timeout) returns None."""
     try:
         up = subprocess.run(["/usr/bin/pgrep", "-x", "Google Chrome"],
                             capture_output=True, timeout=5)
         if up.returncode != 0:
-            return False
-        r = subprocess.run(["/usr/bin/osascript", "-e", _BOOTH_WINDOW_SCRIPT, url],
+            return None
+        try:
+            rid = BOOTH_WINDOW_ID_FILE.read_text().strip()
+        except OSError:
+            rid = ""
+        r = subprocess.run(["/usr/bin/osascript", "-e", _BOOTH_WINDOW_SCRIPT, url, rid],
                            capture_output=True, text=True, timeout=15)
-        return r.returncode == 0 and r.stdout.strip() == "ok"
+        out = r.stdout.strip()
+        if r.returncode != 0:
+            return None
+        if out.startswith("named "):
+            return f"the '{BOOTH_WINDOW}' window"
+        if out.startswith("kept "):
+            return "the booth window"
+        if out.startswith("new "):
+            try:
+                BOOTH_WINDOW_ID_FILE.parent.mkdir(parents=True, exist_ok=True)
+                BOOTH_WINDOW_ID_FILE.write_text(out[4:] + "\n")
+            except OSError:
+                pass
+            return "a new booth window"
+        return None
     except Exception:
-        return False
+        return None
 
 
 def _pop_tab(url):
-    """Open the booth URL as a tab in the operator's Chrome. Prefers the window
-    named "Voice Booth"; otherwise macOS `open`, which picks the last-front window.
-    Fire-and-forget: no tab control after it appears. Never fails the launch."""
-    if _tab_in_booth_window(url):
-        print(f"booth tab opened in the '{BOOTH_WINDOW}' window -> {url}")
+    """Open the booth URL as a tab in the operator's Chrome, in the booth's own window
+    (see _tab_in_booth_window); otherwise macOS `open`, which picks the last-front
+    window. Fire-and-forget: no tab control after it appears. Never fails the launch."""
+    where = _tab_in_booth_window(url)
+    if where:
+        print(f"booth tab opened in {where} -> {url}")
         return
     try:
         r = subprocess.run(["/usr/bin/open", "-a", "Google Chrome", url],
