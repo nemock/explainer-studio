@@ -17,16 +17,37 @@ keeps its mic grant. `--detach` runs under `caffeinate -ims` in a new session.
 
 ## In the chair
 
+Same keys as the video booth (2026-12-04 keymap, 2026-12-13 flub):
+
 | Key | Does |
 | --- | --- |
-| Space | record / stop (records onto the end of the section) |
+| R | record / stop. With a cursor or chunk in the middle, asks first, then records over what follows |
+| Space (or P) | play / pause. Stops a take in progress; never starts one |
 | F | flub: stop, jump to the nearest pause before it |
-| ← / → | in cut mode, an earlier / later pause |
-| P | hear the last 8 s, or in cut mode the 4 s before the cut |
-| Space (cut mode) | punch: cut there, play 2.5 s of pre-roll, record from the cut |
-| U | undo the last cut or take (nothing is ever deleted) |
+| ← / → | in cut mode, an earlier / later pause; otherwise jump a pause (with Shift, a chunk) |
+| Space (cut mode) | hear the 4 s before the cut again |
+| R (cut mode) | punch: cut there, play 2.5 s of pre-roll, record from the cut |
+| U / Shift+U | undo / redo the last cut or take (nothing is ever deleted) |
 | ↑ / ↓ | move your place marker between passages |
-| Esc | leave cut mode |
+| Esc | leave cut mode (also cancels the pre-roll) |
+
+### Flub, as in the video booth
+
+- **Words already read are highlighted** in blue in the passage, and the first white word
+  (underlined) is where you start reading. ← and → move the highlight with the cut. It
+  comes only from whisper's word times for the take, matched against the script; until
+  they are in, the bar says "finding your place…" and the cuts and Space work meanwhile.
+  It never follows you while you read.
+- **The screen holds still** from F until the pickup is saved: the page scrolls only if
+  the cut's words are off screen, and the pickup records in the same view. The bar turns
+  red and shows "Recording from 0:49.1" with a running clock; it clears when you stop.
+- **Whisper stays loaded** (the video booth's `whisper_worker.py` child), so the words for
+  a take arrive in a few seconds; it loads when the booth opens, waits during a render
+  ("finding your place once the render is done") and hands its memory back after 15
+  idle minutes. The take just stopped goes to the front of the queue.
+- `GET /api/readto?id=SID&t=T1,T2` gives, for each cut time, the passage index `p` and
+  how many of its words were read before it, `w`; `words` is `transcript`, `pending`
+  or `deferred`.
 
 ## How it works
 
@@ -39,9 +60,12 @@ keeps its mic grant. `--detach` runs under `caffeinate -ims` in a new session.
   the cut (mid-pause) and the next segment's lead-in is trimmed so the join keeps the
   original pause length. 8 ms fades at each join. Every edl change is logged to
   `edl_history.jsonl`, which is what undo replays.
-- **Pauses** are found from the room-tone floor (`roomtone.json`, from the home-screen
-  check) or the quietest 10% of frames: runs of 250 ms or more; 700 ms or more is
-  labelled a paragraph pause.
+- **Pauses** are measured down from the voice, as in the video booth (`flub.py`): frames
+  18 dB under the loud speech, 250 ms or more, with clicks under 80 ms not splitting a
+  pause; 700 ms or more is labelled a paragraph pause. A join keeps the pause up to
+  1.5 s (the video booth caps it at 0.8 s; a book's paragraph breaks are pacing). The
+  old room-tone threshold found 2 pauses in the 54 s ACK take; this finds 15
+  (2026-12-13).
 - **Section recorded** stamps `state.json` with a hash of the section's text, so the home
   screen flags a section whose script changed after it was read.
 

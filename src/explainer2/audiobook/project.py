@@ -29,6 +29,7 @@ SR = 48000
 LEAD_S = 0.4              # kept before the first word of a take that is not a punch-in
 TAIL_S = 0.5              # kept after the last word of every take
 HEADER = 44
+MAX_JOIN_PAUSE = 1.5       # longest pause a punch-in keeps; longer is hunting for your place
 FADE_S = 0.008            # fade at each join; joins sit inside pauses, so this is inaudible
 STATES = ("not_started", "recording", "recorded", "reviewed", "approved", "mastered")
 
@@ -383,31 +384,35 @@ class Book:
         return v
 
     def pauses(self, sid, t, window=90.0, min_len=0.25):
-        """Pause candidates before timeline time t, nearest first. Each is a cut point a
-        little after the pause starts, plus the pause's full length (kept at the join)."""
+        """Pause candidates before timeline time t, nearest first. Each is a cut point inside
+        the pause, plus the pause length the join keeps (up to MAX_JOIN_PAUSE). Unlike the
+        video booth (0.8 s), a book keeps its paragraph breaks: they are pacing.
+
+        A pause is measured down from the voice, as the video booth's flub does (flub.py):
+        frames 18 dB under the loud speech, with clicks under 80 ms not splitting a pause.
+        Measuring up from the room-tone check missed most sentence pauses: the room is about
+        -69 dB here but the gaps between sentences sit near -50 (breath, reverb). On ACK it
+        found 2 pauses in 54 s; voice-relative finds 15 (2026-12-13)."""
+        from ..flub import BELOW_VOICE, BLIP, _runs
         t0 = max(0.0, t - window)
         x = self.read_range(sid, t0, t)
-        fdb = frame_db(x)
+        fdb = frame_db(hum_filter(x))
         if not len(fdb):
             return []
-        thr = _threshold(fdb, self.floor_db())
+        fs = 0.02
+        thr = float(np.percentile(fdb, 95)) - BELOW_VOICE
         quiet = fdb < thr
-        out, i, fs = [], 0, 0.02
-        while i < len(quiet):
-            if quiet[i]:
-                j = i
-                while j < len(quiet) and quiet[j]:
-                    j += 1
-                ln = (j - i) * fs
-                start = t0 + i * fs
-                ends_at_t = j == len(quiet)
-                if ln >= min_len and not ends_at_t and start > 0.05:
-                    cut = start + ln / 2     # mid-pause: before any breath for the next line
-                    out.append({"t": round(cut, 3), "len": round(ln, 3),
-                                "kind": "paragraph" if ln >= 0.7 else "sentence"})
-                i = j
-            else:
-                i += 1
+        for a, b in _runs(~quiet):
+            if (b - a) * fs <= BLIP:
+                quiet[a:b] = True
+        out = []
+        for a, b in _runs(quiet):
+            ln, start = (b - a) * fs, t0 + a * fs
+            if ln < min_len or b == len(quiet) or start <= 0.05:
+                continue          # too short, still going at t (the flub itself), or the head
+            keep = min(ln, MAX_JOIN_PAUSE)
+            out.append({"t": round(start + keep / 2, 3), "len": round(keep, 3),
+                        "kind": "paragraph" if ln >= 0.7 else "sentence"})
         # drop pauses in the last 0.3 s: that is where the flub happened
         out = [c for c in out if c["t"] < t - 0.3]
         return sorted(out, key=lambda c: -c["t"])
