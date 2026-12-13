@@ -30,7 +30,7 @@ it. The take before the cut and the raw pickup both go to the takes archive.
 
 Run it in the background; it returns when the operator clicks "Finish" in the browser."""
 import fcntl
-import atexit, json, os, queue, re, shutil, signal, subprocess, sys, threading, time, webbrowser
+import atexit, json, os, queue, re, shutil, signal, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -1137,10 +1137,8 @@ def run(proj, open_browser=True):
     atexit.register(lambda: _stamp_exit("exit"))
 
     if open_browser:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
+        from .boothwindow import open_booth_tab   # the booth's own Chrome window
+        open_booth_tab(url)
     try:
         while not state["done"]:
             time.sleep(0.3)

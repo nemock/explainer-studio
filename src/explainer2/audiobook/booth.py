@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -190,10 +189,8 @@ def run(root, open_browser=True):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     print(f"AUDIOBOOK BOOTH READY -> {url}  ({book.root})", flush=True)
     if open_browser:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
+        from ..boothwindow import open_booth_tab   # the booth's own Chrome window
+        open_booth_tab(url)
     try:
         while not done["v"]:
             time.sleep(0.3)
