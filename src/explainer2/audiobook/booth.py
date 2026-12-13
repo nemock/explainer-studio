@@ -116,6 +116,10 @@ def run(root, open_browser=True):
                         return self._send(200, aligner.result(sid))
                 if p == "/api/pauses":
                     return self._send(200, {"candidates": book.pauses(sid, float(self._q("t")))})
+                if p == "/api/readto":
+                    ts = [float(x) for x in (self._q("t") or "").split(",") if x]
+                    with lock:
+                        return self._send(200, aligner.readto(sid, ts))
                 return self._send(404, {"error": "not found"})
             except Exception as e:                     # noqa: BLE001 - report, never die
                 return self._send(500, {"error": repr(e)})
@@ -135,7 +139,7 @@ def run(root, open_browser=True):
                     if p == "/api/seg/stop":
                         dur = book.stop(sid, self._q("seg"))
                         aligner.open.discard((sid, self._q("seg")))
-                        aligner.want(sid, [self._q("seg")])
+                        aligner.want(sid, [self._q("seg")], first=True)
                         q = book.qc(sid)
                         book.set_state(sid, qc=q)
                         return self._send(200, {"dur": dur, "qc": q})

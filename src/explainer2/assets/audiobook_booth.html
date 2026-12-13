@@ -137,6 +137,11 @@
   #chunk { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px; padding:10px 14px; border-radius:10px;
            background:#0B1A22; border:1px solid #1D4A5E; font-size:14px; color:#CDEFFA; }
   #chunk.cut { background:#21190B; border-color:#5E4718; color:#FFE2B0; }
+  #chunk.rec { background:#2A0E13; border-color:#7A2230; color:#FFD5D9; }
+  #chunk.rec .dot { width:10px; height:10px; border-radius:50%; background:var(--rec); box-shadow:0 0 10px var(--rec); }
+  #chunk .find { color:#9AA6B4; font-style:italic; }
+  .passage .w.rd { color:var(--acc); }
+  .passage .w.nx { box-shadow:0 3px 0 -1px #F7F9FB; }
   #chunk .q { font-family:"Iowan Old Style", Georgia, serif; font-size:19px; color:#F3F6F9; }
   #chunk .tip { font-size:12.5px; color:#9AA6B4; }
   #chunk button { min-height:36px; padding:0 12px; font-size:13px; }
@@ -223,7 +228,8 @@ let frames = [];                  // live: {t, db, pk} per ~85 ms block, last fe
 let peakHold = { db:-120, t:0 };
 let aln = { starts:{}, words:[], pending:0 }, headT = null, alnTimer = null, chunkI = null;
 let viewEnd = null, playTok = 0, playAt = null, srcs = [], waveBusy = false, curBar = null, markRects = [], wheelT = null;
-let ov = { dur:-1, peaks:[] };   // overview peaks, refetched after every edit
+let ov = { dur:-1, peaks:[] };
+let readMap = new Map(), readStatus = 'none', readTimer = null, pickup = null, pkTick = null;   // flub: where you are in the script   // overview peaks, refetched after every edit
 let base = { t0:0, t1:0, peaks:[] }, livePk = [];   // waveform: server peaks + live peaks while recording
 
 const fmt = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
@@ -396,7 +402,7 @@ async function startRec() {
   if (ctx.state !== 'running') await ctx.resume();
   if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
   const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
-  seg = r.seg; pending = []; liveSecs = 0; livePk = []; if ($('chunk').className !== 'cut') hideChunk();
+  seg = r.seg; pending = []; liveSecs = 0; livePk = []; if (!['cut', 'rec'].includes($('chunk').className)) hideChunk();
   setMode('recording');
 }
 async function stopRec() {
@@ -405,6 +411,7 @@ async function stopRec() {
   flush(); await chain;
   const r = await api(`/api/seg/stop?id=${sec.id}&seg=${seg}`, { method:'POST' });
   seg = null; tlDur = r.dur; livePk = []; showDur(); setMode('idle'); showReport(r.qc); markResume(); $('redoBtn').disabled = true;
+  if (pickup) { endPickup(); hideChunk(); }
   await loadWave(); loadAlign();
 }
 
@@ -417,21 +424,64 @@ async function flub() {
   const r = await api(`/api/pauses?id=${sec.id}&t=${tlDur}`);
   cands = r.candidates; ci = 0;
   if (!cands.length) { say('No pause found in the last 90 s. Use Undo, or read on.'); return; }
-  setMode('cut'); drawWave(); cutHint();
+  readMap.clear(); readStatus = 'pending';
+  setMode('cut'); drawWave(); cutHint(); refreshRead();
+}
+/* where you are in the script at each cut: only from whisper's word times for the take
+   (same rule as the video booth); until they are in, the bar says "finding your place" */
+async function refreshRead() {
+  clearTimeout(readTimer);
+  if (mode !== 'cut' || !cands.length) return;
+  let st = 'none';
+  try {
+    const r = await api(`/api/readto?id=${sec.id}&t=${cands.map(c => c.t.toFixed(3)).join(',')}`);
+    st = r.words; (r.pos || []).forEach(x => readMap.set(x.t.toFixed(3), x));
+  } catch (e) {}
+  readStatus = st;
+  if (st === 'transcript') { try { aln = await api(`/api/align?id=${sec.id}`); } catch (e) {} }
+  if (mode !== 'cut') return;
+  cutHint(false);
+  if (st === 'pending' || st === 'deferred') readTimer = setTimeout(refreshRead, 1500);
+}
+function clearRead() { document.querySelectorAll('.w.rd, .w.nx').forEach(e => e.classList.remove('rd', 'nx')); }
+function showRead(t, scroll) {
+  clearRead();
+  const x = readMap.get(t.toFixed(3)), el = x && x.p != null ? document.querySelectorAll('.passage')[x.p] : null;
+  if (!el) return false;
+  el.querySelectorAll('.w').forEach(w => { const i = +w.dataset.i; w.classList.toggle('rd', i < x.w); w.classList.toggle('nx', i === x.w); });
+  const tgt = el.querySelector(`.w[data-i="${Math.max(0, x.w - 1)}"]`);
+  if (scroll && tgt) {        // only if it is off screen: otherwise the page holds still
+    const r = tgt.getBoundingClientRect(), bottom = $('dock').getBoundingClientRect().top;
+    if (r.top < 90 || r.bottom > bottom - 10) tgt.scrollIntoView({ block:'center' });
+  }
+  return true;
+}
+function endPickup() { clearInterval(pkTick); pkTick = null; pickup = null; clearRead(); }
+function showPickup() {
+  const box = $('chunk'); box.className = 'rec';
+  box.innerHTML = `<span class="dot"></span><span>${mode === 'preroll' ? 'Pre-roll… read on from' : 'Recording from'} <b>${fmt1(pickup.t)}</b>
+    ${mode === 'recording' ? `· <b id="pkClock">${fmt1(liveSecs)}</b>` : ''}</span>
+    ${pickup.wb ? `<span>Pick up after:</span> <span class="q">${esc(pickup.wb)}</span>` : ''}
+    <span class="tip">${mode === 'preroll' ? '<kbd>Esc</kbd> cancel' : '<kbd>R</kbd> or <kbd>Space</kbd> stop · <kbd>F</kbd> flub again'}</span>`;
 }
 // the words the reader said just before time t (from the on-device transcript)
 function wordsBefore(t, n = 7) {
   const w = aln.words.filter(x => x[2] <= t + 0.05).slice(-n).map(x => x[0]);
   return w.length ? '…' + w.join(' ') : '';
 }
-function cutHint() {
-  const c = cands[ci], wb = wordsBefore(c.t);
+function cutHint(playIt = true) {
+  const c = cands[ci], placed = readStatus === 'transcript' && showRead(c.t, true), wb = placed ? wordsBefore(c.t) : '';
+  if (!placed) clearRead();
   say(`Cut ${ci + 1} of ${cands.length} at ${fmt(c.t)} · ${c.kind} pause · ${(tlDur - c.t).toFixed(1)} s back`);
   const box = $('chunk'); box.className = 'cut'; chunkI = null;
-  box.innerHTML = `<span>Pick up after:</span> <span class="q">${wb ? esc(wb) : '(playing the last few seconds before the cut)'}</span>
+  const where = placed ? `<span>Pick up after:</span> <span class="q">${esc(wb)}</span>`
+    : readStatus === 'pending' ? '<span class="find">Finding your place… listen meanwhile, the cuts work already.</span>'
+    : readStatus === 'deferred' ? '<span class="find">Finding your place once the render is done. Listen for where the voice stops.</span>'
+    : readStatus === 'transcript' ? '<span class="find">Couldn\'t match the words at this cut. Listen for where the voice stops.</span>'
+    : '<span class="find">No transcript for this take. Listen for where the voice stops.</span>';
+  box.innerHTML = `${where}
     <span class="tip"><kbd>R</kbd> plays 2.5 s, then records by itself · <kbd>←</kbd> <kbd>→</kbd> earlier / later cut · <kbd>Space</kbd> hear it again · <kbd>Esc</kbd> cancel</span>`;
-  if (!wb && aln.pending) say('Still transcribing the last take, so the words will show in a moment. Listen for where the voice stops.');
-  play(Math.max(0, c.t - 4), c.t).catch(() => {});
+  if (playIt) play(Math.max(0, c.t - 4), c.t).catch(() => {});
 }
 function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; curBar = null; setPlayLbl(); }
 
@@ -632,20 +682,27 @@ async function play(t0, t1, onend) {
 }
 async function punchIn() {
   const c = cands[ci];
-  setMode('preroll'); hideChunk(); viewEnd = null;
+  clearTimeout(readTimer);
+  pickup = { t: c.t, wb: readStatus === 'transcript' && readMap.get(c.t.toFixed(3)) ? wordsBefore(c.t) : '' };
+  setMode('preroll'); viewEnd = null; showPickup();       // the highlight stays as it is until the pickup is saved
   const r = await api(`/api/punch?id=${sec.id}`, { method:'POST', body: JSON.stringify({ t:c.t, len:c.len }) });
   tlDur = r.dur; showDur(); await loadWave();
   say('Pre-roll… read on from the cut.');
-  await play(Math.max(0, c.t - 2.5), c.t, async () => { if (mode === 'preroll') { await startRec(); say('Recording from the cut.'); } });
+  await play(Math.max(0, c.t - 2.5), c.t, async () => { if (mode === 'preroll') { await startRec(); say('Recording from the cut.');
+    if (pickup) { showPickup(); pkTick = setInterval(() => { const k = $('pkClock'); if (k) k.textContent = fmt1(liveSecs); }, 200); } } });
 }
 
 /* ================= passages ================= */
+// Each word is a span numbered like the server's whitespace tokens of the passage text
+// (a list's "-" and a quote's ">" count as tokens, so the numbers line up).
 function render(text) {
+  const st = { i: 0 };
+  const line = l => l.split(/(\s+)/).map(w => w && !/^\s+$/.test(w) ? `<span class="w" data-i="${st.i++}">${esc(w)}</span>` : esc(w)).join('');
   return text.split(/\n\s*\n/).map(block => {
     const lines = block.split('\n');
-    if (lines.every(l => l.startsWith('- '))) return '<ul>' + lines.map(l => `<li>${esc(l.slice(2))}</li>`).join('') + '</ul>';
-    if (lines.every(l => l.startsWith('> '))) return `<blockquote>${lines.map(l => esc(l.slice(2))).join('<br>')}</blockquote>`;
-    return `<p>${esc(block).replace(/\n/g, '<br>')}</p>`;
+    if (lines.every(l => l.startsWith('- '))) return '<ul>' + lines.map(l => { st.i++; return `<li>${line(l.slice(2))}</li>`; }).join('') + '</ul>';
+    if (lines.every(l => l.startsWith('> '))) return `<blockquote>${lines.map(l => { st.i++; return line(l.slice(2)); }).join('<br>')}</blockquote>`;
+    return `<p>${lines.map(line).join('<br>')}</p>`;
   }).join('');
 }
 // ↓/↑ step paragraph by paragraph, so a passage taller than the screen never needs the
@@ -831,7 +888,7 @@ document.addEventListener('keydown', async e => {
     else if (mode === 'cut' && k === 'ArrowRight') { e.preventDefault(); ci = Math.max(0, ci - 1); cutHint(); drawWave(); }
     else if (k === 'Escape') {
       const wasPlaying = !!(playAt || player); stopPlay();
-      if (mode === 'cut' || mode === 'preroll') { setMode('idle'); say(''); hideChunk(); drawWave(); }
+      if (mode === 'cut' || mode === 'preroll') { clearTimeout(readTimer); endPickup(); setMode('idle'); say(''); hideChunk(); drawWave(); }
       else if (!wasPlaying && (chunkI != null || curBar)) { hideChunk(); drawWave(); drawOverview(); }   // first Esc stops playback, the next clears the cursor
       else { drawWave(); drawOverview(); } }
     else if (lk === 'u' && mode === 'idle') { await (e.shiftKey ? doRedo() : doUndo()); }
