@@ -372,7 +372,8 @@ def _papercraft_component(slide, t, kicker, accent, headline):
         return "PaperStatement", {"headline": slide.get("quote") or headline,
                                   "attrib": slide.get("attribution") or slide.get("source", "")}
     if t == "define":
-        return "PaperDefine", {"kicker": kicker, "term": slide.get("term", ""),
+        # headline fills an empty term; PaperDefine prints only term + definition (see CvgDefine)
+        return "PaperDefine", {"kicker": kicker, "term": slide.get("term") or headline,
                                "definition": slide.get("definition", "")}
     if t == "punch":
         return "PaperPunch", {"word": slide.get("word") or headline, "kicker": kicker,
@@ -590,7 +591,10 @@ def _circumvent_scene(slide, t, kicker, accent, headline):
         return "CvgSteps", {**common, "steps": _items(slide),
                             "stepImages": slide.get("step_images") or []}
     if t == "define":
-        return "CvgDefine", {**common, "term": slide.get("term", ""),
+        # A define authored as kicker + headline with no `term` rendered blank: CvgDefine
+        # prints only term and definition (Circumvent 2026-12-11 biodiesel s02 shipped
+        # that way). The headline fills an empty term, as it does for punch and quote.
+        return "CvgDefine", {**common, "term": slide.get("term") or headline,
                              "definition": slide.get("definition", "")}
     # stat / statgrid: the Cvg family has no counter or grid component, and until
     # 2026-08-12 both fell through to CvgScene, which prints ONLY `headline` — so the
@@ -832,7 +836,8 @@ def _scene_for(slide, theme="", warn=None):
         return "PunchWord", {"word": slide.get("word") or headline, "kicker": kicker,
                              "kind": slide.get("kind", ""), "accent": accent, "accentRed": accent2}
     if t == "define":
-        return "DefineTerm", {"kicker": kicker, "term": slide.get("term", ""),
+        # headline fills an empty term; DefineTerm prints only term + definition (see CvgDefine)
+        return "DefineTerm", {"kicker": kicker, "term": slide.get("term") or headline,
                               "definition": slide.get("definition", ""),
                               "accent": accent, "accentRed": accent2}
     if t == "reframe":

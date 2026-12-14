@@ -87,6 +87,14 @@ check("ring (MMT 2026-08-24 s9)",
        "label": "of eligible patients currently get a thrombectomy"},
       expect_text="12%")
 
+# define (Circumvent 2026-12-11 biodiesel s02): kicker + headline, no term. CvgDefine draws
+# only term + definition, and `headline` sits in every Cvg scene's shared fields, so the
+# printable() check above passes it either way. Assert the headline reached `term`.
+_s = {"type": "define", "kicker": "BIODIESEL", "headline": "Fuel from vegetable oils and animal fats"}
+_c, _f = _circumvent_scene(_s, "define", _s["kicker"], [], _s["headline"])
+if _f.get("term") != _s["headline"]:
+    failures.append(f"define (Circumvent 2026-12-11 s02): headline did not reach term (fields={_f!r})")
+
 # The kicker-only scene the first draft of slidecheck wrongly passed. Blank is the CORRECT
 # outcome here — there is nothing authored to show. It is asserted because a regression that
 # started counting the kicker as content would resurrect every bug above by making the
@@ -165,4 +173,4 @@ if failures:
     for f_ in failures:
         print("  -", f_)
     sys.exit(1)
-print(f"PASS — {len(SAMPLES)} types + 4 historical regressions + the net, all render content")
+print(f"PASS — {len(SAMPLES)} types + 5 historical regressions + the net, all render content")

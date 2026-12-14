@@ -98,6 +98,13 @@ def _pair_content(fields):
                for k in _PAIR_KEYS)
 
 
+# Components that draw ONLY `term` and `definition`. Every Cvg scene receives `headline`
+# through the shared fields whether it draws it or not, so a define authored as kicker +
+# headline passed this check and rendered blank (Circumvent 2026-12-11 biodiesel s02).
+# The engine now fills an empty term from the headline; this catches whatever is left.
+_TERM_ONLY = ("CvgDefine", "PaperDefine", "DefineTerm")
+
+
 def check_spec(spec):
     """(blank, overlong) — lists of human-readable findings for a built Remotion spec."""
     blank, overlong = [], []
@@ -109,6 +116,10 @@ def check_spec(spec):
                 blank.append(f"scene {i} ({comp}) would render with nothing on it: neither "
                              f"side has a title or a value (a compare draws `left` and "
                              f"`right`, each with `title` and `value`)")
+        elif comp in _TERM_ONLY:
+            if not any(str(fields.get(k) or "").strip() for k in ("term", "definition")):
+                blank.append(f"scene {i} ({comp}) would render with nothing on it: a define "
+                             f"draws only `term` and `definition`, and both are empty")
         elif comp not in _DRAWS and not _has_content(fields):
             blank.append(f"scene {i} ({comp}) would render with nothing on it")
         h = fields.get("headline")
