@@ -101,6 +101,20 @@ def _norm(tok):
     return _norm_words(tok)
 
 
+def heard_words(words):
+    """whisper's [[word, start, end], ...] -> [(normalized word, mid time), ...].
+    whisper splits a number into pieces: " 4" then ",000". A piece that starts with
+    punctuation (",000", ".5", "%") continues the word before it; read alone, ",000" became
+    "zero" and "four thousand" never matched, so the highlight stopped at "four" (2026-12-14)."""
+    joined = []
+    for w, a, b in words:
+        if joined and w and not w[0].isspace() and not w[0].isalnum():
+            joined[-1] = [joined[-1][0] + w, joined[-1][1], b]
+        else:
+            joined.append([w, a, b])
+    return [(x, (a + b) / 2) for w, a, b in joined for x in _norm(w)]
+
+
 def transcript_chars(text, words, cands):
     """Set c["char"] from whisper's word times ([[word, start, end], ...]) for this take: the
     end of the last script word in what was said before the cut. Only the words before the cut
@@ -112,7 +126,7 @@ def transcript_chars(text, words, cands):
         for w in _norm(m.group()):
             script.append(w)
             ends.append(m.end())
-    heard = [(x, (a + b) / 2) for w, a, b in words for x in _norm(w)]
+    heard = heard_words(words)
     for c in cands:
         said = [x for x, mid in heard if mid <= c["t"]]
         sm = difflib.SequenceMatcher(None, script, said, autojunk=False)

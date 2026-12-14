@@ -58,9 +58,9 @@ def read_positions(passages, words, starts, ts):
     cut are matched, words he added are ignored, and one-word matches don't count. To stay
     quick on a long section, it matches the last 150 words heard against the passages
     around the one the cut is in. p is None when nothing matches."""
-    from ..flub import _norm
+    from ..flub import _norm, heard_words
     toks = [[m for m in re.finditer(r"\S+", p["text"])] for p in passages]
-    heard = [(x, (a + b) / 2) for w, a, b in words for x in _norm(w)]
+    heard = heard_words(words)
     out = []
     for t in ts:
         k = max([i for i, p in enumerate(passages) if (1e9 if starts.get(p["id"]) is None else starts[p["id"]]) <= t + 0.05] or [0])

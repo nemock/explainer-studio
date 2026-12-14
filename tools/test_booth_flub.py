@@ -149,6 +149,15 @@ def text_checks():
     flub.transcript_chars(text, words, cands)
     assert [c["char"] for c in cands] == [len(text), end("goes"), end("decades."), end("again."), 0], cands
 
+    # whisper writes "four thousand" as " 4" then ",000" (2026-12-14, card 3 of the dog-breeds
+    # tip): the highlight must reach "years.", not stop at "four"
+    text = "Only seven were younger than four thousand years. Laura added more."
+    words = [[" Only", 0.0, 0.3], [" seven", 0.3, 0.6], [" were", 0.6, 0.8], [" younger", 0.8, 1.2],
+             [" than", 1.2, 1.5], [" 4", 1.5, 1.8], [",000", 1.8, 2.2], [" years.", 2.2, 2.7]]
+    cands = [{"t": 3.0}]
+    flub.transcript_chars(text, words, cands)
+    assert cands[0]["char"] == text.index("years.") + len("years."), cands
+
 
 def main():
     text_checks()
