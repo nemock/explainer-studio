@@ -574,8 +574,9 @@ to date missed length on the first draft; the rule exists because it bites).
       script*, and this playbook is where that obligation gets missed, because the script
       path reads this file and `spoken-humanizer.md` rather than the skill. Spawn one
       reviewer (model `sonnet`, never the drafting tier), give it the finished script, the
-      written brief, CRAFT.md, the architecture tells and the **Operator VO script** dial
-      in FORMATS.md — and NOT CONSTRAINTS.md, which turns a craft reviewer into a mimicry
+      written brief, CRAFT.md, the architecture tells, the **Operator VO script** dial
+      in FORMATS.md, and the LINT.md sections humaner SKILL.md's reviewer brief names
+      (that list grows; read it there, not here) — and NOT CONSTRAINTS.md, which turns a craft reviewer into a mimicry
       enforcer. Tell it to read the whole script aloud in one pass, ASK IT EXPLICITLY
       whether every line sounds like an American operator said it out loud (added
       2026-09-10, #59: Dave rejected "I'm not being clever about that" at the script
