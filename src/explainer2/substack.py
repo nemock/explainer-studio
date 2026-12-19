@@ -49,6 +49,10 @@ NO_HEADING_FALLBACK_PARAGRAPHS = 3
 # documents no subtitle limit and substack-mcp enforces none, so this is a conservative cap
 # between the two observations. Raise it only on evidence of a longer subtitle succeeding.
 SUBTITLE_MAX_CHARS = 250
+# The tags on the publication's homepage navigator (operator rule 2026-12-18): every
+# article carries at least one, or it never shows up in a section on the homepage.
+# Read off the live homepage's /t/ links; update this set if the navigator changes.
+NAV_TAGS = ("AI and Technology", "Getting Customers", "Product Leadership", "Startup Life")
 
 
 # ----------------------------------------------------------------------------- article
@@ -412,6 +416,10 @@ def build_payload(proj, youtube_url=None, tags=None):
     if not tags:
         problems.append("no tags: add `substack_tags: [\"...\"]` to article.md front matter "
                         "(3 to 6, picked from the publication's tags; article-playbook §3) or pass --tag")
+    elif not {t.lower() for t in tags} & {n.lower() for n in NAV_TAGS}:
+        problems.append("no homepage navigator tag: add at least one of "
+                        + ", ".join(NAV_TAGS) + " to substack_tags (article-playbook §3), "
+                        "or the post never appears in a homepage section")
 
     title, subtitle = curl(title)[0], curl(subtitle)[0]
     content = curl_tree(blocks(body, warnings))
