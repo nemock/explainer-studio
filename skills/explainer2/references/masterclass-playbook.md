@@ -164,6 +164,12 @@ at ~150 wpm is ~3,750 words, and every one of them still has to earn its seat.
 - Package deliverables are the deep-dive set (meta.json, article.md,
   linkedin.md, both thumbnails, and a vertical thumbnail per cut Short, per
   thumbnail-playbook §10) — `validate` enforces them per content type.
+- **The episode's Substack draft goes through `explainer2 substack`, same as a deep
+  dive (2026-12-19).** Its `substack_tags` must include at least one homepage navigator
+  tag (article-playbook §3); `substack` refuses to draft without one. Product Manager
+  Guide episodes take Product Leadership. Never create an episode's draft any other way
+  (a hand-made draft in the editor, a direct MCP call): that skips the check. Modules 7,
+  8 and 9 were drafted before the check existed and were tagged in the 2026-12-18 sweep.
 
 ## 6b. Series ground truth and the continuity ledger (2026-07-29)
 
