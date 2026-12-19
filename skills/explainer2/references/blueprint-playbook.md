@@ -96,13 +96,9 @@ These go in OUR video too — a credible entry must cover the consensus;
 differentiation comes from execution and the gap, NOT from contradicting
 settled advice. List each beat in one line.
 
-**b. Title patterns.** Classify every finalist title into: number promise /
-objection-removal qualifier ("without ads", "no audience") / conditional
-restart ("If I started in YEAR") / borrowed authority (named org/person) /
-earned authority ($X MRR) / negative-or-mistake framing / command /
-identity-mirror (names WHO the viewer is: "If you're a first-time founder…",
-"You're not lazy — …"). Note word counts. Our titles must use these patterns —
-ideally a combination or an unused permutation (see §7).
+**b. How the finalists title.** For the breakouts, note the length and what
+each title names first. This tells you what this niche's viewers already click
+on. It is context for §7, not a template to copy.
 
 **c. Hook shapes (first 30 s of transcripts).** Classify each: negation
 ("forget X, forget Y") / credential-stack / proof-montage / question-mirror
@@ -174,109 +170,82 @@ replaces. Write nodes for the failures too — a RETRACTED node stopped #57 from
 reinstating a claim I had already disproved, and a NOT-VERIFIED node records that
 Bloomberg returned 403 so its circulating quotes never get aired as if we read them.
 
-## 7. Title candidates
+## 7. Title candidates (rewritten 2026-12-19)
 
-Write 5, ranked. Rules: every candidate uses patterns from §3b; at least one
-combines two patterns in a way no finalist used; at least one is the "safe
-conventional" play; the #1 pick should weaponize the gap. 8–14 words. No
-clickbait the video doesn't cash: every promise in the title must map to a
-script beat.
+Someone scrolling sees a title for about a second. In that second they should
+know what the video is about and have one reason to want it. That is the whole
+job. A title they have to stop and decode has failed, however clever it is.
 
-**Two tests every candidate must pass** (adopted 2026-06-21 from a YouTube-growth
-teardown; high-leverage, takes precedence when ranking):
+Write 3 candidates, ranked, and recommend #1. These are all the rules:
 
-- **Acute, not chronic.** A chronic title names an always-present, important-but-
-  not-urgent struggle ("How to make sure your video gets views") — the viewer
-  files it under *someday*. An acute title names something that *just happened*,
-  creating "I need this now" ("Stop wasting 20 hours on videos that get 300
-  views. Do this first"). Ask of every candidate: **what just happened to this
-  person that makes them need this right now?** Prefer the acute framing.
-- **Problem-aware, not solution-aware.** Most viewers know their *problem*, not
-  your *solution*. A solution-aware title names the fix they don't yet know to
-  want ("How to validate your idea before you build") and gets scrolled past. A
-  problem-aware title names the pain they already feel ("You built the wrong
-  thing — here's how to tell before you waste six months"). Lead with the problem
-  they recognize; the video can then deliver the solution they didn't.
+1. **Name the concrete subject first.** The company, event, person, number or
+   thing the video is about, in the words a viewer would use. "Why Every FAA
+   Center Failed at Once", not "The Outage Nobody Could Explain."
+2. **One idea.** One statement or one question. A short statement followed by a
+   short question is fine when it reads in one pass ("Underwater Data Centers
+   Worked. So Why Did Big Tech Quit?"). A setup sentence that a second sentence
+   then contradicts is not: the viewer has to hold the first half and work out
+   the conflict.
+3. **Short.** Aim for 4–9 words. Stay under 60 characters so YouTube never cuts
+   it off. `validate` prints an advisory for a `meta.json` title at 60 or more
+   (a series tag after " | " and a trailing #Shorts don't count).
+4. **One reason to click.** A surprising fact, a stake, an honest question, or
+   one stressed word. Just one. Stacking several is what turns a title into a
+   riddle.
+5. **Honest.** Every promise in the title maps to a script beat. No clickbait
+   the video doesn't cash.
+6. **The glance test, last.** Read each candidate as if scrolling past it. If
+   you would need to read it twice, simplify it.
 
-These are tests, not new patterns — apply them on top of §3b. A title can be a
-"number promise" AND acute AND problem-aware; that's the strongest kind.
+Examples, before and after (#75, #85, #73):
 
-**Tension check (adopted 2026-07-06 from a persuasion-psychology teardown,
-youtube.com/watch?v=bWR_3Sg-H-8).** Every title pulls at least one of three
-psychological tensions, and you should be able to NAME which:
+- "An AI Sent Police a Fake Murder Tip During a Test. Its Maker Found Out 72
+  Days Later." → "The AI That Sent Police a Fake Murder Tip"
+- "The FAA Blamed Old Routers. So Why Did Every Center Fail at Once?" → "Why
+  Every FAA Center Failed at Once"
+- "Anthropic's $42 Billion Loss Gets Bigger When Its Stock Goes Up. Here's Why."
+  → "Why Anthropic Loses More When Its Stock Goes Up"
 
-- **Survival** — a problem, threat, or missed opportunity the viewer already
-  feels (this is what the problem-aware test detects; Schwartz level two).
-- **Identity** — names who the viewer IS, so they self-select ("if you're…",
-  "you're not forgetful"). The §3b identity-mirror pattern is this tension
-  turned into packaging.
-- **Progress** — the transformation / after-state the viewer wants.
+If no candidate feels strong, ask what the most surprising true thing in the
+video is, or what a curious viewer would type into search, and lead with that.
 
-Rule of thumb: a cold audience is overwhelmingly survival- and identity-driven,
-so the PACKAGING (title, thumbnail, hook) should pull survival and/or identity;
-meaning-and-purpose framing belongs in the body and the CTA, not the title.
-The densest winning titles compress problem + identity + solution into one
-line ("You're Not Forgetful — My System for Memorizing Everything", 3.9M
-views, eight words). When ranking candidates, annotate each with its
-tension(s); a candidate pulling two tensions honestly beats one pulling one.
-GUARDRAIL: tension-naming must stay honest — name a pain the video genuinely
-solves for a viewer the video genuinely serves. No manufactured fear, no
-manufactured tribalism (see humaner LINT §4b, and spoken-humanizer B1).
+**Hard limits.**
 
-**Check our own scoreboard before ranking (Learn, added 2026-07-03).** If
-`channel/learn/REPORT.md` exists, read it before finalizing the ranked list:
-which of OUR videos are breakouts vs laggards, and which deterministic title
-features (question / number / second person / negation / two-part) are
-currently ahead. Refresh it first when stale (>7 days): `bin/explainer2 learn
-refresh`, then `learn retention`, `learn articles` and `learn shorts`, then
-`learn report` (refresh is unattended yt-dlp; retention reads YouTube Analytics on
-the publish token; articles reads Substack post stats through the substack MCP
-server; shorts reads Blotato's post analytics and the YouTube Data API). The
-"Articles" and "Shorts re-shares by platform" sections show which companion essays
-were read or grew the list, and where a re-shared Short actually gets seen. The report's
-0:30 / 1:00 columns and "The first minute" section show which openings hold
-viewers (script-playbook §4.1); read them before drafting the hook. Treat the
-feature aggregates as a **tiebreaker between otherwise-equal candidates,
-never a veto** — the sample is small and correlation isn't causation; the
-acute/problem-aware tests above still dominate. Cite the report in the
-blueprint's title section when it influenced the ranking.
+- **No algorithm-triggering words** (operator directive 2026-06-21): *kill, die,
+  dead, destroy, attack, weapon* and the like, even as metaphor. They can
+  suppress reach or monetization. Use *cut, drop, shelve, retire, end.* This
+  covers the title and metadata; the script may keep a metaphor that reads
+  naturally.
+- **At most one word in caps** for stress, and no emoji. The red caps bands are
+  a thumbnail convention, not a title one.
 
-**Avoid algorithm-triggering words in the title** (operator directive 2026-06-21).
-Even as harmless metaphor, words the recommendation/ads systems may read literally
-as violent or unsafe — **kill, die, dead, destroy, attack, weapon, etc.** — can
-suppress reach or limit monetization, and they read as edgy out of context. Swap
-for a clean verb that says the same thing: *cut, drop, shelve, retire, eliminate,
-end.* (Caught on #10: "…You Need to Kill Four" → "Why Five Startup Ideas Is Worse
-Than One.") This is a TITLE/metadata rule; the spoken script can still use a
-metaphor where it reads naturally — but soften it there too if the operator wants
-to never say it on the mic.
+**Tiebreaker: our own scoreboard.** Read `channel/learn/REPORT.md` (SKILL §3 says
+how to refresh it). Its title-feature lines (question, number, second person,
+negation, two-part) only break a tie between candidates that already pass the
+rules above; they never override them. The sample is small and correlation is
+not causation. Cite the report if it decided the ranking. Its 0:30 and 1:00
+columns are for the hook (script-playbook §4.1), not the title.
 
-**YouTube's own title guidance** (operator-supplied 2026-11-07,
-support.google.com/youtube/answer/12340300). Three points the rules above didn't
-already cover:
+How to tell whether a title worked: click-through rate on Home and Suggested in
+the first 24 hours.
 
-- **Front-load.** Viewers may see only part of a title, so the words that carry the
-  promise go first; anything secondary goes last. When ranking, read each candidate
-  cut at about 60 characters and ask whether the cut still sells the video.
-- **Pick searchable or intriguing on purpose.** A searchable title names what to
-  expect, for people already looking for the topic; an intriguing one sparks
-  curiosity in people who weren't. Say in the blueprint which one each candidate is
-  and why that fits where this video's viewers will find it.
-- **ALL CAPS and emoji sparingly in titles,** only to stress one element (our red
-  caps bands are a thumbnail convention, not a title one).
-
-Its measure of whether packaging worked: click-through rate on Home and Suggested
-in the first 24 hours, on videos with above-average impressions.
+*Retired 2026-12-19, do not reintroduce:* the eight-pattern title taxonomy, the
+8–14 word range, the "acute, not chronic" and "problem-aware" tests, the
+survival/identity/progress tension check, and labeling each candidate
+"searchable" or "intriguing." Each made sense alone. Together they produced
+two-sentence riddles: 21 of our 23 nemock titles from September to December ran
+past 60 characters, against 2 of 30 explainer titles on the operator's YouTube
+homepage. Decision doc:
+`make_money/routine_changes/2026-12-19-title-method-simplified.md`.
 
 ## 8. Assemble blueprint.md + blueprint.json
 
 `blueprint.md` sections (in order): 1 Competitive picture (the §2 table +
 one-line lesson per row) · 2 What the winners share (§3) · 3 The gap (§6, with
 the recommended angle) · 4 Title candidates (§7) · 5 Hook strategy (draft the
-actual cold-open lines; name the open loops and where each pays off) ·
-5b For each cold-open line, note which tension it pulls (survival / identity /
-progress, per §7) — line one should name the problem so the viewer can
-self-qualify ("is this me?") ·
+actual cold-open lines; name the open loops and where each pays off; line one
+names the problem so the viewer can self-qualify, "is this me?",
+script-playbook §4.1) ·
 6 Structure & retention-map skeleton (beats table with times + devices; mark
 the midroll seam for 8 min+) · 7 Thumbnail direction (§5) · 8 SEO/description
 notes (keywords from finalist tags; chapters; operator CTA block; pinned-
@@ -378,8 +347,8 @@ Wait. Do not start the script until approved.
 - [ ] The finalist table is built from real intel rows, strays vetted and discounted.
 - [ ] The gap statement names who's underserved, what's buried, what's missing entirely,
       and the contrarian truth the comments support.
-- [ ] Titles ranked with the current Learn tiebreakers; #1 is acute + problem-aware, and
-      the packaging pulls a survival or identity tension.
+- [ ] Three titles ranked; #1 names the concrete subject first, makes one point, stays
+      under 60 characters and passes the glance test (§7).
 - [ ] **Section 6 opens with an explicit MECHANISM SPINE (§8)** — 5 to 10 `X → therefore Y`
       links ending where the cold open left the viewer, with beats mapped onto links. A
       beats table that is a sequence of findings with no causal chain is an evidence ledger

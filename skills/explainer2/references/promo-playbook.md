@@ -97,10 +97,9 @@ CTA asks for the SAME one action.
 ## 3. Copy craft
 
 - **Write ten headline/hook candidates, keep one.** Test each against the
-  blueprint-playbook §7 machinery — acute not chronic, problem-aware, tension
-  named (survival/identity/progress). A promo hook must also pass the
-  five-second test: would the named audience know within five seconds that
-  this is for them?
+  blueprint-playbook §7 rules: concrete subject first, one idea, one glance.
+  A promo hook must also pass the five-second test: would the named audience
+  know within five seconds that this is for them?
 - **You-language.** Count the yous and the wes; the viewer should win.
 - **Specificity sells.** "Six live sessions in September, capped at twenty
   founders" beats "an intensive cohort experience" every time. If a line

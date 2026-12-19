@@ -117,8 +117,8 @@ to date missed length on the first draft; the rule exists because it bites).
    they already feel (survival tension) and/or who they are (identity mirror:
    "if you're…"). Self-qualification IS the retention filter: the right viewer
    leans in, the wrong one leaves before hurting average-view-duration. This is
-   the story's opening tension, not a demographic label. Same guardrail as the
-   blueprint's tension check: name a real pain the video really solves.
+   the story's opening tension, not a demographic label. Honesty guardrail:
+   name a real pain the video really solves.
 
    **PREFERRED SHAPE — open on something they've already done, not on the
    concept (added 2026-07-29, from a structural teardown of Hannah Fry's

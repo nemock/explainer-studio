@@ -117,6 +117,26 @@ def _meta_issues(meta, manifest):
     return out
 
 
+TITLE_MAX_CHARS = 60
+TITLES_FROM = "2026-12-19"   # projects dated earlier are not checked; published titles stay
+
+
+def _title_advisories(proj, title):
+    """blueprint-playbook §7 (rewritten 2026-12-19): a title reads in one glance and stays
+    under 60 characters, where YouTube starts cutting it off. 21 of 23 titles from
+    Sep-Dec 2026 ran past it. A series tag after " | " and a trailing #Shorts are
+    packaging, not the title, so they don't count. Advisory: a deliberate long title
+    can still ship."""
+    if proj.dir.name[:10] < TITLES_FROM or not title:
+        return []
+    core = re.sub(r"\s*#Shorts\s*$", "", title.split(" | ")[0]).strip()
+    if len(core) < TITLE_MAX_CHARS:
+        return []
+    return [f"package/meta.json title is {len(core)} characters, YouTube cuts at about "
+            f"{TITLE_MAX_CHARS}: \"{core}\". Name the subject first, make one point, and "
+            f"pass the glance test (blueprint-playbook §7)"]
+
+
 def _article_issues(text):
     """article-playbook §3/§5. Returns (issues, advisories): front matter and the humanizer
     gate are structural and block; the word band is written "3,000-4,500" in the playbook,
@@ -195,7 +215,9 @@ def _package_content_issues(proj, manifest, skip=()):  # -> (issues, advisories)
         out += _snapshot_issues(proj, a_text)
     if "meta.json" in files and (pkg / "meta.json").exists():
         try:
-            out += _meta_issues(json.loads((pkg / "meta.json").read_text()), manifest)
+            meta = json.loads((pkg / "meta.json").read_text())
+            out += _meta_issues(meta, manifest)
+            advise += _title_advisories(proj, meta.get("title"))
         except json.JSONDecodeError as e:
             out.append(f"package/meta.json is not valid JSON: {e}")
     return out, advise

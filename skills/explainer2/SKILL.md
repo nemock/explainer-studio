@@ -647,7 +647,7 @@ is prose on a public page. On #54 the article and linkedin got the pass and the 
 and pinned comment did not, purely because meta.json was authored first. **Order fixes it:
 invoke the skill, then write every reader-facing artifact in that pass.**
 
-Write titles/description/chapters per blueprint §8 into `meta.json` (the
+Write the title (blueprint-playbook §7) and description/chapters (§8) into `meta.json` (the
 manifest merges it). **Thumbnails: read `references/thumbnail-playbook.md`, then
 build the two 1280×720 cards (a = live, b = promo reuse) into `package/thumbnails/`: Magnific base (§2d) →
 the headline overlay as ONE editable Magnific design with a page per card (§2e, since 2026-11-28) →
