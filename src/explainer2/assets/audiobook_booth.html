@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{{TITLE}} · Audiobook booth</title>
+<title>Audiobook: {{TITLE}}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -36,6 +36,16 @@
   body.rec #recEdge { box-shadow: inset 0 0 0 2px rgba(255,77,94,.6), inset 0 70px 90px -70px rgba(255,77,94,.22); }
 
   /* ---------- status bar ---------- */
+  /* which session this is: the first thing to read when several booths are open */
+  .ident { display:flex; align-items:baseline; gap:14px; flex:none; height:44px; line-height:44px; padding:0 24px; overflow:hidden;
+    background:#0B2230; border-bottom:1px solid #1D4A5E; white-space:nowrap; }
+  .ident b { font:600 20px/44px var(--disp); color:#F3F6F9; flex:none; }
+  .ident .d { font-size:15px; font-weight:600; color:#CDEFFA; flex:none; }
+  .ident .w { font:500 13px var(--mono); color:var(--acc); flex:none; }
+  .ident .t { font-size:14px; color:#9FB4C2; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  #micWarn { display:none; position:fixed; left:50%; top:128px; transform:translateX(-50%); z-index:44; max-width:90vw; padding:10px 18px;
+    border-radius:10px; font-size:15px; font-weight:600; background:#2A0E13; border:1px solid #FF4D5E; color:#FFD5D9; pointer-events:none; }
+  #micWarn.on { display:block; }
   header { position:sticky; top:0; z-index:10; background:var(--bar); border-bottom:1px solid var(--line); }
   .bar { display:flex; align-items:center; gap:20px; padding:0 24px; height:76px; }
   #mode { display:inline-flex; align-items:center; gap:9px; flex:none; padding:7px 14px; border-radius:999px; font:500 13px var(--mono); letter-spacing:.08em; text-transform:uppercase;
@@ -151,7 +161,9 @@
 </head>
 <body>
 <div id="recEdge"></div>
+<div id="micWarn"></div>
 <header>
+  <div class="ident"><b>Audiobook</b><span class="d">{{TITLE}}</span></div>
   <div class="bar">
     <button id="homeBtn" class="hidden" aria-label="All sections" title="All sections">←</button>
     <span id="mode">ready</span>
@@ -221,6 +233,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const SR = 48000;
+{{BOOTH_MIC_JS}}
 let ctx, stream, node, meterNode, mode = 'idle', sec = null, curP = 0, seg = null, roomFloor = null;
 let pending = [], chain = Promise.resolve(), cands = [], ci = 0, tlDur = 0;
 let player = null, liveSecs = 0, rtCap = null;
@@ -244,29 +257,58 @@ async function api(path, opts) {
 }
 
 /* ================= mic: raw, no browser processing ================= */
-// the chosen mic is remembered across reloads: by device id, and by name when the id changes
-const MIC_KEY = 'audiobook-booth-mic';
+// which mic: booth_mic.js (BoothMic), shared with the video booth; the book keeps its own pick
+let micHand = null, micJob = Promise.resolve();
+const micLive = () => { const t = stream && stream.getAudioTracks()[0]; return t && t.readyState === 'live' ? t : null; };
+function micWarn(text) { $('micWarn').textContent = text || ''; $('micWarn').classList.toggle('on', !!text); }
+async function savedMic() {
+  const s = await BoothMic.saved();
+  if (s) return s;
+  try { return JSON.parse(localStorage.getItem('audiobook-booth-mic') || 'null').label || ''; } catch (e) { return ''; }   // picks made before 2026-12-17
+}
 async function openMic(deviceId) {
   const audio = { echoCancellation:false, noiseSuppression:false, autoGainControl:false, channelCount:1, sampleRate:SR };
   if (deviceId) audio.deviceId = { exact: deviceId };
   return navigator.mediaDevices.getUserMedia({ audio });
 }
-async function mic(deviceId) {
-  if (stream) stream.getTracks().forEach(t => t.stop());
-  let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(MIC_KEY) || 'null'); } catch (e) {}
-  if (!deviceId && saved) {
-    try { stream = await openMic(saved.id); }
-    catch (e) {
-      // id no longer valid: look the mic up by its name; if it is unplugged, fall back to the default
-      const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
-      const hit = devs.find(d => d.label && d.label === saved.label);
-      stream = hit ? await openMic(hit.deviceId) : await openMic();
-      if (!hit) say(`Your saved mic (${saved.label}) isn't connected, so the booth is using the default mic.`);
-    }
-  } else {
-    stream = await openMic(deviceId);
+function mic() { return micJob = micJob.catch(() => {}).then(pickMic); }      // one at a time
+async function pickMic() {
+  let devs, want, saved;
+  try {
+    devs = await BoothMic.list(); saved = await savedMic();
+    want = devs.find(d => d.deviceId === micHand) || BoothMic.best(devs, saved);
+    const cur = micLive();
+    if (want && !(cur && cur.getSettings().deviceId === want.deviceId)) await useMic(want.deviceId);
+  } catch (e) {
+    micWarn(e.name === 'NotAllowedError'
+      ? 'Chrome is blocking the mic for this booth. Allow it from the icon in the address bar, then reload.'
+      : `The mic did not open (${e.message || e.name}). Pick it again from the Mic menu.`);
+    return;
   }
+  if (!want && stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  $('mic').innerHTML = (want ? '' : '<option value="">no studio mic</option>')
+    + devs.map(d => `<option value="${d.deviceId}">${esc(d.label || 'mic')}</option>`).join('');
+  $('mic').value = want ? want.deviceId : '';
+  micWarn(!want ? BoothMic.NONE : BoothMic.isBuiltin(want.label) ? 'This is the built-in Mac mic, not a studio mic.' : '');
+  if (want && !micHand && saved && !BoothMic.isBuiltin(saved) && BoothMic.name(saved) !== BoothMic.name(want.label))
+    say(`The mic you picked for this book (${BoothMic.name(saved)}) isn't connected, so the booth is using ${BoothMic.name(want.label)}.`);
+}
+let micWait = null;
+function micChanged() {                        // plugged in or pulled out: choose again, never under a take
+  clearTimeout(micWait);
+  micWait = setTimeout(() => {
+    if (mode !== 'idle' || rtCap) return micChanged();
+    const cur = micLive();
+    if (cur && BoothMic.isBuiltin(cur.label)) micHand = null;
+    mic();
+  }, 500);
+}
+navigator.mediaDevices.addEventListener('devicechange', micChanged);
+async function useMic(deviceId) {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await openMic(deviceId);
+  // a pulled mic keeps feeding silence into the recording, so stop there
+  stream.getAudioTracks()[0].onended = () => { if (mode === 'recording') stopRec(); };
   if (!ctx) { ctx = new AudioContext({ sampleRate: SR }); await ctx.audioWorklet.addModule('/worklet.js'); }
   if (ctx.sampleRate !== SR) say(`Warning: audio runs at ${ctx.sampleRate} Hz, not ${SR}. Recording is blocked.`);
   const src = ctx.createMediaStreamSource(stream);
@@ -285,15 +327,14 @@ async function mic(deviceId) {
   last.connect(meterNode);
   const s = stream.getAudioTracks()[0].getSettings();
   if (s.echoCancellation || s.noiseSuppression || s.autoGainControl) say('Warning: the browser kept some voice processing on.');
-  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
-  $('mic').innerHTML = devs.map(d => `<option value="${d.deviceId}">${esc(d.label || 'mic')}</option>`).join('');
-  $('mic').value = s.deviceId || '';
-  if (deviceId) {   // the user picked this one: remember it
-    const d = devs.find(x => x.deviceId === s.deviceId);
-    localStorage.setItem(MIC_KEY, JSON.stringify({ id: s.deviceId, label: d ? d.label : '' }));
-  }
 }
-$('mic').onchange = () => mic($('mic').value);
+$('mic').onchange = async () => {
+  if (mode === 'recording' || !$('mic').value) return mic();
+  micHand = $('mic').value;
+  const label = $('mic').selectedOptions[0].textContent;
+  await mic();
+  if (micLive()) BoothMic.remember(label);
+};
 
 let rawPk = -120;
 function onMeter(f) {      // filtered copy: voice level and distance above the room
@@ -399,6 +440,8 @@ function showReport(q) {
 async function startRec() {
   if (playAt) stopPlay();
   viewEnd = null;
+  if (!micLive()) await mic();
+  if (!micLive()) { setMode('idle'); return; }      // the banner says why
   if (ctx.state !== 'running') await ctx.resume();
   if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
   const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
@@ -1020,6 +1063,8 @@ $('finishSession').onclick = async () => { await api('/api/done', { method:'POST
 
 function showRt(v) { $('rtOut').className = 'rtline ' + v.level; $('rtOut').textContent = `${v.note} · ${v.at}`; }
 $('rtBtn').onclick = async () => {
+  if (!micLive()) await mic();
+  if (!micLive()) return;
   if (ctx.state !== 'running') await ctx.resume();
   rtCap = []; $('rtBtn').disabled = true;
   for (let i = 10; i > 0; i--) { $('rtOut').className = 'rtline'; $('rtOut').textContent = `Stay silent… ${i}`; await new Promise(r => setTimeout(r, 1000)); }

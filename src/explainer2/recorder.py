@@ -36,7 +36,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from .media import scriptguard
-from . import audiofeedback, flub
+from . import audiofeedback, boothinfo, flub
 
 ASSETS = Path(__file__).parent / "assets"
 WPM = 150                    # matches the client + script-playbook read-rate math
@@ -403,7 +403,10 @@ def run(proj, open_browser=True):
     # the PREVIOUS booth would let the watcher report an old cause of death against a
     # new booth that was SIGKILLed and stamped nothing.
     (work_dir / "booth_exit.json").unlink(missing_ok=True)
-    html = (ASSETS / "recorder.html").read_text().replace("{{TITLE}}", str(proj.data.get("title", "Voiceover")))
+    html = (ASSETS / "recorder.html").read_text() \
+        .replace("{{BOOTH_MIC_JS}}", (ASSETS / "booth_mic.js").read_text()) \
+        .replace("{{TITLE}}", str(proj.data.get("title", "Voiceover"))) \
+        .replace("{{IDENT}}", json.dumps(boothinfo.describe(proj.dir, proj.data)).replace("<", "\\u003c"))
     state = {"done": False, "t0": time.time()}
     lock = threading.Lock()          # serialize disk load/edit against each other
     cur = {}                         # latest {"segs": [...], "stem": {...}}
@@ -921,6 +924,8 @@ def run(proj, open_browser=True):
                                 "needs": needs(s["id"], req),
                                 "approved": recorded(s["id"]) and is_approved(work_dir, wav(s["id"]), apv)})
                 self._send(200, json.dumps(out))
+            elif p.path == "/mic":
+                self._send(200, json.dumps({"label": boothinfo.load_mic("video")}))
             elif p.path == "/session":
                 self._send(200, json.dumps({
                     "roomtone": roomtone or None,
@@ -1041,6 +1046,13 @@ def run(proj, open_browser=True):
                 except Exception:
                     ok = False
                 self._send(200 if ok else 400, json.dumps({"ok": ok}))
+            elif p.path == "/mic":             # the operator picked a mic: every booth uses it
+                try:
+                    body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                    boothinfo.save_mic("video", body["label"])
+                    self._send(200, json.dumps({"ok": True}))
+                except Exception:
+                    self._send(400, json.dumps({"ok": False}))
             elif p.path == "/edit":
                 try:
                     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))

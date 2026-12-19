@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .. import boothinfo
 from .project import SR, STATES, Book, text_hash, wav_bytes
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -42,7 +43,8 @@ def run(root, open_browser=True):
     lock = threading.Lock()
     from .align import Aligner
     aligner = Aligner(book)
-    html = (ASSETS / "audiobook_booth.html").read_text()
+    html = (ASSETS / "audiobook_booth.html").read_text().replace(
+        "{{BOOTH_MIC_JS}}", (ASSETS / "booth_mic.js").read_text())
     worklet = (ASSETS / "audiobook_worklet.js").read_text()
     done = {"v": False}
 
@@ -81,6 +83,8 @@ def run(root, open_browser=True):
                                       "text/html; charset=utf-8")
                 if p == "/worklet.js":
                     return self._send(200, worklet, "application/javascript")
+                if p == "/mic":
+                    return self._send(200, {"label": boothinfo.load_mic("audiobook")})
                 if p == "/api/book":
                     with lock:
                         book.reload()
@@ -127,6 +131,9 @@ def run(root, open_browser=True):
             p = urlparse(self.path).path
             sid = self._q("id")
             try:
+                if p == "/mic":
+                    boothinfo.save_mic("audiobook", self._json()["label"])
+                    return self._send(200, {"ok": True})
                 with lock:
                     if p == "/api/seg/start":
                         seg = book.new_segment(sid, int(self._q("sr", SR)))

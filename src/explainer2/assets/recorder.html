@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{TITLE}} — record voiceover</title>
+<!-- project: {{TITLE}} (launch_booth.py finds a project's booth by this) -->
+<title>Recording booth</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -20,7 +21,18 @@
   body.rec #recEdge { box-shadow: inset 0 0 0 2px rgba(255,77,94,.6), inset 0 70px 90px -70px rgba(255,77,94,.22); }
 
   /* ---------- status bar ---------- */
-  header { position:sticky; top:0; z-index:5; background:var(--bar); height:76px; padding:0 24px;
+  /* which session this is: the first thing to read when several booths are open */
+  .ident { display:flex; align-items:baseline; gap:14px; flex:none; height:44px; line-height:44px; padding:0 24px; overflow:hidden;
+    background:#0B2230; border-bottom:1px solid #1D4A5E; white-space:nowrap; }
+  .ident b { font:600 20px/44px var(--disp); color:#F3F6F9; flex:none; }
+  .ident .d { font-size:15px; font-weight:600; color:#CDEFFA; flex:none; }
+  .ident .w { font:500 13px var(--mono); color:var(--accent); flex:none; }
+  .ident .t { font-size:14px; color:#9FB4C2; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  #micWarn { display:none; position:fixed; left:50%; top:128px; transform:translateX(-50%); z-index:44; max-width:90vw; padding:10px 18px;
+    border-radius:10px; font-size:15px; font-weight:600; background:#2A0E13; border:1px solid #FF4D5E; color:#FFD5D9; pointer-events:none; }
+  #micWarn.on { display:block; }
+  body > .ident { position:sticky; top:0; z-index:6; }
+  header { position:sticky; top:44px; z-index:5; background:var(--bar); height:76px; padding:0 24px;
     border-bottom:1px solid var(--line); display:flex; align-items:center; gap:18px; }
   .pill { display:inline-flex; align-items:center; gap:9px; flex:none; padding:7px 14px; border-radius:999px;
     font:500 13px var(--mono); letter-spacing:.08em; text-transform:uppercase;
@@ -28,9 +40,6 @@
   .pill::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--accent); box-shadow:0 0 10px var(--accent); }
   .pill.rec { background:#2A0E13; border-color:var(--red); color:#FFD5D9; }
   .pill.rec::before { background:var(--red); box-shadow:0 0 12px var(--red); animation:blink 1.2s infinite; }
-  .ttl { display:flex; flex-direction:column; min-width:0; flex:0 1 auto; }
-  header h1 { font:600 18px/1.2 var(--disp); margin:0; max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .ttl small { font-size:12px; color:var(--dim); }
   .meterbox { flex:1; min-width:260px; }
   #meter { width:100%; height:32px; display:block; }
   .micline { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin-top:2px; font-size:11px;
@@ -193,9 +202,10 @@
 </head>
 <body>
 <div id="recEdge"></div>
+<div id="micWarn"></div>
+<div class="ident"></div>
 <header>
   <span id="state" class="pill">ready</span>
-  <div class="ttl"><h1>{{TITLE}}</h1><small>Video voiceover</small></div>
   <div class="meterbox">
     <canvas id="meter" width="1200" height="64" title="Input level: green segments are where your loud words should land; the white tick is the peak, the grey tick your room-tone floor"></canvas>
     <label class="micline">Mic <select id="micSel"><option>mic…</option></select></label>
@@ -213,6 +223,7 @@
 
 <!-- Focus Mode -->
 <div id="focus">
+  <div class="ident"></div>
   <div id="fTop">
     <span id="fCount"></span><span id="fSlide"></span>
     <span id="fEdited" class="chip" style="display:none">edited</span>
@@ -289,6 +300,8 @@
 </div>
 
 <script>
+{{BOOTH_MIC_JS}}
+const IDENT = {{IDENT}};
 let segs = [], stream = null, rec = null, chunks = [], activeId = null, savingId = null;
 let audioCtx = null, analyser = null, meterRAF = 0;
 let rawAn = null, voiceAn = null, lv = { frames: [], hold: -120, holdT: 0, clipT: 0 };
@@ -309,6 +322,27 @@ function readTime(text) {
   return Math.max(1, Math.round(w / WPM * 60));
 }
 const fmtT = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+/* ---------------- which session this is ---------------- */
+function showIdent() {
+  let when = '', short = '';
+  if (IDENT.date) {
+    const d = new Date(IDENT.date + 'T00:00'), today = new Date(); today.setHours(0, 0, 0, 0);
+    short = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+    const ago = Math.round((today - d) / 864e5);
+    when = !IDENT.dated ? `started ${short}` : short + ' · ' + (ago === 0 ? 'today' : ago === 1 ? 'yesterday'
+      : ago > 1 ? `${ago} days ago` : ago === -1 ? 'tomorrow' : `in ${-ago} days`);
+  }
+  document.querySelectorAll('.ident').forEach(el => {
+    el.replaceChildren(...[['b', '', IDENT.kind], ['span', 'd', IDENT.detail], ['span', 'w', when], ['span', 't', IDENT.title]]
+      .filter(x => x[2]).map(([tag, c, text]) => Object.assign(document.createElement(tag), { className: c, textContent: text })));
+    el.title = [IDENT.kind, IDENT.detail, when, IDENT.title].filter(Boolean).join(' · ');
+  });
+  document.title = IDENT.kind + (IDENT.dated && short ? `, ${short}` : '') + ': '
+    + [IDENT.detail, IDENT.title].filter(Boolean).join(' · ');
+}
+showIdent();
+setInterval(showIdent, 600000);      // "today" turns into "yesterday" in a tab left open
 
 /* ---------------- mic + meters ---------------- */
 async function acquire(deviceId) {
@@ -334,16 +368,55 @@ async function acquire(deviceId) {
   last.connect(voiceAn);
   await listMics();
 }
+let micHand = null;        // device picked from the menu in this tab
+let micJob = Promise.resolve();
+const micLive = () => { const t = stream && stream.getAudioTracks()[0]; return t && t.readyState === 'live' ? t : null; };
+function micWarn(text) { $('micWarn').textContent = text || ''; $('micWarn').classList.toggle('on', !!text); }
+// Open the right mic (see BoothMic), or none. Calls queue up, so a plug event and R can't race.
+function refreshMic() { return micJob = micJob.catch(() => {}).then(openBestMic); }
+async function openBestMic() {
+  let devs, want;
+  try {
+    devs = await BoothMic.list();
+    want = devs.find(d => d.deviceId === micHand) || BoothMic.best(devs, await BoothMic.saved());
+    const cur = micLive();
+    if (want && !(cur && cur.getSettings().deviceId === want.deviceId)) await acquire(want.deviceId);
+  } catch (e) {
+    micWarn(e.name === 'NotAllowedError'
+      ? 'Chrome is blocking the mic for this booth. Allow it from the icon in the address bar, then reload.'
+      : `The mic did not open (${e.message || e.name}). Pick it again from the Mic menu.`);
+    throw e;
+  }
+  if (!want) {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = analyser = rawAn = voiceAn = null;
+  }
+  await listMics();
+  micWarn(!want ? BoothMic.NONE : BoothMic.isBuiltin(want.label) ? 'This is the built-in Mac mic, not a studio mic.' : '');
+  if (!want) throw new Error(BoothMic.NONE);
+}
+// a mic was plugged in or pulled out: choose again, but never under a take
+let micWait = null;
+function micChanged() {
+  clearTimeout(micWait);
+  micWait = setTimeout(() => {
+    if (activeId !== null || cdTimer || cut || pick || rtBusy) return micChanged();
+    const cur = micLive();
+    if (cur && BoothMic.isBuiltin(cur.label)) micHand = null;      // a studio mic may have arrived
+    refreshMic().catch(() => {});
+  }, 500);
+}
+navigator.mediaDevices.addEventListener('devicechange', micChanged);
 async function ensureMic() {
-  if (!stream) await acquire(localStorage.getItem('boothMic') || undefined);
+  if (!micLive()) await refreshMic();
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
   return stream;
 }
 async function listMics() {
-  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  const devs = await BoothMic.list();
   const sel = $('micSel'), cur = stream && stream.getAudioTracks()[0];
   const curId = cur && cur.getSettings().deviceId;
-  sel.innerHTML = '';
+  sel.innerHTML = curId ? '' : '<option value="" selected>no studio mic</option>';
   devs.forEach(d => {
     const o = document.createElement('option');
     o.value = d.deviceId; o.textContent = d.label || 'Microphone';
@@ -352,9 +425,10 @@ async function listMics() {
   });
 }
 $('micSel').addEventListener('change', async e => {
-  if (activeId !== null) return;
-  localStorage.setItem('boothMic', e.target.value);
-  await acquire(e.target.value);
+  if (activeId !== null || !e.target.value) return listMics();
+  micHand = e.target.value;
+  const label = e.target.selectedOptions[0].textContent;
+  await refreshMic().then(() => BoothMic.remember(label), () => {});
 });
 
 function rms() {
@@ -744,7 +818,8 @@ async function startRec(id, punch = null) {
   // swallowed-keypress class of bug as the #40 card-skips).
   for (let w = 0; savingId === id && w < 60; w++) await new Promise(r => setTimeout(r, 50));
   if (savingId === id) return;
-  await ensureMic();
+  try { await ensureMic(); }
+  catch (e) { endPick(); flashStatus('Not recording: no mic', 4000); return; }      // the banner says why
   chunks = []; activeId = id;
   rec = new MediaRecorder(stream, { mimeType: 'audio/webm' });
   rec.ondataavailable = e => chunks.push(e.data);
