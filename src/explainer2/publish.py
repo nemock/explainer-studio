@@ -471,8 +471,13 @@ def set_title(project_dir, title, fire=False, channel=None, reason="", video_id=
             "new_title": title, "old_chars": len(old), "new_chars": len(title),
             "views_now": int(stats.get("viewCount", 0)), "published": snip.get("publishedAt")}
     warnings = []
-    if len(title) >= 60:
-        warnings.append(f"new title is {len(title)} characters; aim for under 60 (blueprint-playbook §7)")
+    # Same measure as validate: a series tag after " | " and a trailing part number
+    # (the PM Guide convention, "<title> 5") don't count.
+    import re
+    core = re.sub(r"\s+\d{1,2}$", "", title.split(" | ")[0]).strip()
+    if len(core) >= 60:
+        warnings.append(f"new title is {len(core)} characters before any series tag; aim for "
+                        f"under 60 (blueprint-playbook §7)")
     if old == title:
         return {"aborted": True, "reason": "the new title is the same as the live one", **plan}
     if not fire:
@@ -481,7 +486,14 @@ def set_title(project_dir, title, fire=False, channel=None, reason="", video_id=
     body = {k: snip[k] for k in ("title", "description", "tags", "categoryId",
                                  "defaultLanguage", "defaultAudioLanguage") if k in snip}
     body["title"] = title
-    resp = yt.videos().update(part="snippet", body={"id": video_id, "snippet": body}).execute()
+    try:
+        resp = yt.videos().update(part="snippet", body={"id": video_id, "snippet": body}).execute()
+    except Exception as e:  # googleapiclient HttpError
+        if "UPDATE_TITLE_NOT_ALLOWED_DURING_TEST_AND_COMPARE" in str(e):
+            return {"aborted": True, "reason": "a Test & Compare is running on this video in "
+                    "YouTube Studio; YouTube refuses title changes until it ends (the "
+                    "operator's call)", **plan}
+        raise
     if resp.get("snippet", {}).get("title") != title:
         return {"aborted": True, "reason": "YouTube's update reply does not carry the new title",
                 "reply_title": resp.get("snippet", {}).get("title"), **plan}
