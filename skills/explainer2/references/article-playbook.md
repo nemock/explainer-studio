@@ -281,6 +281,14 @@ never the full image.
   carry `medtech` and `business` plus `FDA`, `Sales` or `Product Leadership`.
   Don't invent a tag: Substack creates one on first use, so a new name needs
   the operator's OK and `--allow-new-tags`.
+  **At least one tag must be a homepage navigator tag** (operator rule
+  2026-12-18): `AI and Technology`, `Getting Customers`, `Product Leadership` or
+  `Startup Life`. Those four are the sections on the Substack homepage, and a post
+  with none of them appears in no section. `substack` refuses to draft without one
+  (`NAV_TAGS` in `substack.py`; update it if the navigator changes). Founder pieces
+  usually want `Startup Life`; pricing, sales and customer pieces `Getting
+  Customers`; metrics, OKRs and product pieces `Product Leadership`; AI and tech
+  pieces `AI and Technology`.
 
 ## 4. Voice rules (inherit the script's, adapted for print)
 
