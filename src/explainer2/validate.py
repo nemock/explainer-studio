@@ -127,7 +127,10 @@ def _title_advisories(proj, title):
     Sep-Dec 2026 ran past it. A series tag after " | " and a trailing #Shorts are
     packaging, not the title, so they don't count. Advisory: a deliberate long title
     can still ship."""
-    if proj.dir.name[:10] < TITLES_FROM or not title:
+    # A folder with no leading date (some series layouts) is skipped: comparing "module-07"
+    # as text would sort it after every date and flag old, published episodes.
+    dated = re.match(r"\d{4}-\d{2}-\d{2}", proj.dir.name)
+    if not dated or dated.group(0) < TITLES_FROM or not title:
         return []
     core = re.sub(r"\s*#Shorts\s*$", "", title.split(" | ")[0]).strip()
     if len(core) < TITLE_MAX_CHARS:

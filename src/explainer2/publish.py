@@ -416,6 +416,117 @@ def set_thumbnail(video_id=None, project_dir=None, channel=None, thumb=None):
             "warnings": [tw] if tw else []}
 
 
+RETITLES = Path(__file__).resolve().parents[2] / "channel" / "learn" / "retitles.json"
+
+
+def set_title(project_dir, title, fire=False, channel=None, reason="", video_id=None):
+    """Retitle an ALREADY-published video (the retitle pilot, 2026-12-19). Dry-run unless
+    `fire`: it reads the live title and view count and shows old -> new. With `fire` it
+    rewrites only snippet.title (description, tags, category and language are sent back
+    unchanged, because videos.update replaces the whole snippet), reads the video again
+    to confirm, records the change in channel/learn/retitles.json with the view count at
+    the moment of change (the pilot compares views/day 30 days either side), and updates
+    package/meta.json, keeping the old title in `title_history`. Same channel guard as
+    --set-privacy.
+
+    Without a project (the Dailies are not explainer2 projects), pass `video_id` and
+    `channel`; the change is logged to retitles.json only."""
+    from .project import Project
+    title = (title or "").strip()
+    if not title:
+        return {"aborted": True, "reason": "empty title"}
+    if "<" in title or ">" in title:
+        return {"aborted": True, "reason": "YouTube rejects angle brackets in titles"}
+    if len(title) > 100:
+        return {"aborted": True, "reason": f"title is {len(title)} characters; YouTube's limit is 100"}
+    if project_dir:
+        proj = Project.load(project_dir)
+        key = resolve_channel(proj, explicit=channel or None)
+        video_id = _video_id_from_meta(proj)
+        if not video_id:
+            return {"aborted": True, "reason": "package/meta.json has no youtube_url"}
+    else:
+        if not (video_id and channel):
+            return {"aborted": True, "reason": "without a project_dir, give --video-id and --channel"}
+        proj, key = None, channel
+    reg = load_registry()
+    if key not in reg:
+        return {"aborted": True, "reason": f"channel '{key}' not authorized",
+                "fix": f"explainer2 publish --authorize --channel {key}"}
+    yt = _service(key, interactive=False)
+    live = _channel_of(yt)
+    if not live or live["id"] != reg[key]["id"]:
+        return {"aborted": True, "reason": "channel guard: token no longer matches registry",
+                "expected": reg[key], "got": live}
+    cur = yt.videos().list(part="snippet,statistics", id=video_id).execute().get("items", [])
+    if not cur:
+        return {"aborted": True, "reason": f"video {video_id} not found on channel '{key}' "
+                f"({live['title']}) — wrong channel or wrong id?"}
+    snip, stats = cur[0]["snippet"], cur[0].get("statistics", {})
+    if snip.get("channelId") != reg[key]["id"]:
+        return {"aborted": True, "reason": f"video {video_id} belongs to another channel, not "
+                f"'{key}' ({live['title']})", "video_channel": snip.get("channelTitle")}
+    old = snip["title"]
+    plan = {"video_id": video_id, "channel": live["title"], "old_title": old,
+            "new_title": title, "old_chars": len(old), "new_chars": len(title),
+            "views_now": int(stats.get("viewCount", 0)), "published": snip.get("publishedAt")}
+    warnings = []
+    if len(title) >= 60:
+        warnings.append(f"new title is {len(title)} characters; aim for under 60 (blueprint-playbook §7)")
+    if old == title:
+        return {"aborted": True, "reason": "the new title is the same as the live one", **plan}
+    if not fire:
+        return {"dry_run": True, **plan, "warnings": warnings,
+                "next": "re-run with --fire to change the live title"}
+    body = {k: snip[k] for k in ("title", "description", "tags", "categoryId",
+                                 "defaultLanguage", "defaultAudioLanguage") if k in snip}
+    body["title"] = title
+    resp = yt.videos().update(part="snippet", body={"id": video_id, "snippet": body}).execute()
+    if resp.get("snippet", {}).get("title") != title:
+        return {"aborted": True, "reason": "YouTube's update reply does not carry the new title",
+                "reply_title": resp.get("snippet", {}).get("title"), **plan}
+    # The update's own reply is the confirmation. A read straight after it can still serve
+    # the old title for several seconds (seen on the pilot's first video, 2026-12-19), so the
+    # re-read is retried and a lagging read is a warning, not a failure.
+    check = None
+    for _ in range(6):
+        check = yt.videos().list(part="snippet", id=video_id).execute()["items"][0]["snippet"]
+        if check["title"] == title:
+            break
+        time.sleep(5)
+    if check["title"] != title:
+        warnings.append("YouTube accepted the update but a read 30 s later still shows the old "
+                        "title; re-check with a dry run in a minute")
+    elif check.get("description", "") != snip.get("description", "") or \
+            check.get("tags") != snip.get("tags"):
+        warnings.append("description or tags differ after the update; check the video in Studio")
+    recorded = record_retitle(proj, video_id, old, title, plan["views_now"],
+                              plan["published"], reason, channel=key)
+    return {"ok": True, **plan, "warnings": warnings, "recorded": recorded}
+
+
+def record_retitle(proj, video_id, old, title, views, published, reason, channel=None):
+    """Log a retitle to channel/learn/retitles.json and update the project's meta.json,
+    keeping the old title in `title_history`."""
+    import datetime
+    today = datetime.date.today().isoformat()
+    ledger = json.loads(RETITLES.read_text()) if RETITLES.exists() else []
+    ledger.append({"date": today, "project": proj.dir.name if proj else None,
+                   "channel": channel, "video_id": video_id,
+                   "old_title": old, "new_title": title, "views_at_change": views,
+                   "published": published, "reason": reason})
+    RETITLES.parent.mkdir(parents=True, exist_ok=True)
+    RETITLES.write_text(json.dumps(ledger, indent=2, ensure_ascii=False) + "\n")
+    if proj is None:
+        return [str(RETITLES)]
+    mp = proj.dir / "package" / "meta.json"
+    meta = json.loads(mp.read_text())
+    meta.setdefault("title_history", []).append({"title": old, "until": today})
+    meta["title"] = title
+    mp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
+    return [str(RETITLES), str(mp)]
+
+
 def _backfill_meta(proj, url):
     """Close the loop: write youtube_url + posted date into package/meta.json,
     and replace the `<URL>` placeholders in linkedin.md with the live link.

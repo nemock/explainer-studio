@@ -181,11 +181,11 @@ Write 3 candidates, ranked, and recommend #1. These are all the rules:
 1. **Name the concrete subject first.** The company, event, person, number or
    thing the video is about, in the words a viewer would use. "Why Every FAA
    Center Failed at Once", not "The Outage Nobody Could Explain."
-2. **One idea.** One statement or one question. A short statement followed by a
-   short question is fine when it reads in one pass ("Underwater Data Centers
-   Worked. So Why Did Big Tech Quit?"). A setup sentence that a second sentence
-   then contradicts is not: the viewer has to hold the first half and work out
-   the conflict.
+2. **One idea.** Two short sentences are fine when both are concrete and read in
+   one pass ("Ford Replaced Its Engineers With AI. Then It Hired 350 of Them
+   Back.", 2.68% click-through, among our best). What fails is the bolt-on: a
+   parenthetical or tail that adds a second promise ("… (and the 5 Questions That
+   Find It)"). Titles with a parenthetical have our lowest click-through.
 3. **Short.** Aim for 4–9 words. Stay under 60 characters so YouTube never cuts
    it off. `validate` prints an advisory for a `meta.json` title at 60 or more
    (a series tag after " | " and a trailing #Shorts don't count).
@@ -197,14 +197,23 @@ Write 3 candidates, ranked, and recommend #1. These are all the rules:
 6. **The glance test, last.** Read each candidate as if scrolling past it. If
    you would need to read it twice, simplify it.
 
-Examples, before and after (#75, #85, #73):
+Examples, before and after. The "before" titles all had below-median
+click-through in the 2026-12-19 Studio export (median 1.38%):
 
-- "An AI Sent Police a Fake Murder Tip During a Test. Its Maker Found Out 72
-  Days Later." → "The AI That Sent Police a Fake Murder Tip"
-- "The FAA Blamed Old Routers. So Why Did Every Center Fail at Once?" → "Why
-  Every FAA Center Failed at Once"
-- "Anthropic's $42 Billion Loss Gets Bigger When Its Stock Goes Up. Here's Why."
-  → "Why Anthropic Loses More When Its Stock Goes Up"
+- "You're Charging Too Little (And Your Customers Can Tell)", 0.46% → "Your Low
+  Price Is Costing You Your Best Customers"
+- "The Mistake Founders Make Right After Customer Ten (It Feels Like Working)",
+  0.67% → "The Founder Mistake That Starts After Customer Ten"
+- "Anthropic's $42 Billion Loss Gets Bigger When Its Stock Goes Up. Here's Why.",
+  1.0% → "Why Anthropic Loses More When Its Stock Goes Up"
+
+**What our own click-through says** (Studio export, 2026-12-19; 64 deep dives with
+300+ impressions). The best titles name something real: a company, an event, a
+person (the FAA 3.41%, Claude 3.26%, P.T. Barnum 2.96%, Ford 2.68%). The worst are
+generic advice aimed at "you", especially with a parenthetical tail. Shorter titles
+do a little better (1.54% under 60 characters, 1.31% at 60+). Two sentences carry no
+penalty when both are concrete. The sample is small, so treat these as direction,
+not law.
 
 If no candidate feels strong, ask what the most surprising true thing in the
 video is, or what a curious viewer would type into search, and lead with that.
@@ -232,10 +241,9 @@ the first 24 hours.
 *Retired 2026-12-19, do not reintroduce:* the eight-pattern title taxonomy, the
 8–14 word range, the "acute, not chronic" and "problem-aware" tests, the
 survival/identity/progress tension check, and labeling each candidate
-"searchable" or "intriguing." Each made sense alone. Together they produced
-two-sentence riddles: 21 of our 23 nemock titles from September to December ran
-past 60 characters, against 2 of 30 explainer titles on the operator's YouTube
-homepage. Decision doc:
+"searchable" or "intriguing." Each made sense alone. Together they produced long,
+packed titles: 21 of our 23 nemock titles from September to December ran past 60
+characters, against 2 of 30 explainer titles on the operator's YouTube homepage. Decision doc:
 `make_money/routine_changes/2026-12-19-title-method-simplified.md`.
 
 ## 8. Assemble blueprint.md + blueprint.json

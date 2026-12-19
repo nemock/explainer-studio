@@ -827,6 +827,15 @@ Public / schedule-Public without an explicit go.
   the title and description (error "Angled brackets aren't allowed"). Write
   "over $2B" / "40 percent-plus", not ">$2B" / "40%+", in `meta.json` and when
   typing the form.
+- **Retitling a published video (2026-12-19):** `bin/explainer2 publish <dir>
+  --set-title "<new title>" --reason "<why>"` shows old → new and the live view count;
+  add `--fire` only once the operator has approved that exact title. It changes the title
+  alone, logs the change to `channel/learn/retitles.json` and keeps the old title in
+  `meta.json` `title_history`. For a video outside an explainer2 project (the Dailies),
+  use `--video-id <id> --channel <key>` instead of `<dir>`; it is logged only. The tool
+  refuses a video whose channel isn't the target. Retitles go to the operator as an
+  old → new list first, never one at a time unasked. Record:
+  `make_money/routine_changes/2026-12-19-retitle-pilot.md`.
 - **Close-out checklist — do ALL of it the moment the video goes live, in the
   same sitting (operator directive 2026-06-21: "when a project is closed out, all
   of that information is updated, so we never have to backfill again"). Skipping

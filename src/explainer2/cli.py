@@ -773,6 +773,15 @@ def cmd_publish(args):
                                     channel=args.channel, thumb=args.thumb)
         print(json.dumps(out, indent=2))
         return 1 if out.get("aborted") else 0
+    if args.set_title:
+        if not args.project_dir and not (args.video_id and args.channel):
+            print("--set-title needs a project_dir, or --video-id with --channel")
+            return 1
+        out = publish.set_title(args.project_dir, args.set_title, fire=args.fire,
+                                channel=args.channel, reason=args.reason or "",
+                                video_id=None if args.project_dir else args.video_id)
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 1 if out.get("aborted") else 0
     if not args.authorize and not args.project_dir:
         print("publish needs a project_dir (or --authorize --channel <key>, or --set-privacy)")
         return 1
@@ -1144,6 +1153,13 @@ def main(argv=None):
                           "meta thumbnails.a unless --thumb. Same channel guard as --fire.")
     pub.add_argument("--thumb", default=None,
                      help="explicit thumbnail path for --set-thumbnail (else meta.json thumbnails.a)")
+    pub.add_argument("--set-title", default=None, metavar="TITLE",
+                     help="retitle an ALREADY-published video (retitle pilot, 2026-12-19). Dry-run "
+                          "shows old -> new and the live view count; add --fire to change it. Logs "
+                          "to channel/learn/retitles.json and keeps the old title in meta.json "
+                          "title_history. Same channel guard as --fire.")
+    pub.add_argument("--reason", default=None,
+                     help="with --set-title: one line on why, recorded in retitles.json")
     pub.set_defaults(func=cmd_publish)
 
     ss = sub.add_parser("substack", help="close-out: post package/article.md to Substack as a "
