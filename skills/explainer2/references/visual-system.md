@@ -183,6 +183,11 @@ world, in landscape:
 - **List:** the largest item size at which the whole list fits above the captions, floor 52 px.
   Items stay in the left half of the frame (0.50W), clear of the set's art, and wrap into even
   lines (2026-12-24).
+- **Compare and list headline** (2026-12-27): an authored `headline` is drawn as the heading, with
+  the kicker above it as the eyebrow, in both aspects. If the kicker already contains the headline's
+  words it is not drawn twice, and the kicker keeps its lone size. On a list the heading stays inside
+  0.52 of the width, because an accent kicker past that lands on the set. **Author it to say what the
+  kicker does not** ("About 30% less gas"), or leave it out.
 - **Sub-line colour:** the world's `sub` token when the accent is too pale to read there (`fwf`),
   otherwise the accent (2026-12-24).
 

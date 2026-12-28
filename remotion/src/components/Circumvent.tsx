@@ -232,6 +232,16 @@ const useCvgType = () => {
   return {on, ts, floor, U, kicker, lone, track: on ? 3 : 5};
 };
 
+// The authored `headline` on a compare or list (operator 2026-12-27: "show them"). Both scenes
+// received it and never drew it: 14 slides in one week of renders lost a line the kicker did not
+// say. Empty when the kicker already says it, because some decks repeat the kicker as the headline.
+const headOf = (fields: any): string => {
+  const norm = (t: any) => String(t || '').toLowerCase().replace(/[^a-z0-9%$]+/g, ' ').trim();
+  const h = norm(fields.headline);
+  return h && !` ${norm(fields.kicker)} `.includes(` ${h} `) ? String(fields.headline) : '';
+};
+const headPx = (head: string, T: any) => (head.length > 40 ? T.floor('heading') : T.ts('heading', 0));
+
 const SceneType: React.FC<{
   kicker?: string; headline?: string; accent?: string[]; sub?: string;
   align?: 'left' | 'center'; at?: number; hit?: number | null; band?: 'top' | 'middle';
@@ -515,8 +525,18 @@ export const CvgList: React.FC<{fields: any}> = ({fields}) => {
   const colW = (showWide ? itemW : width * 0.85) - M * 0.066 - width * 0.016;
   const blockH = (k: number) => labels.reduce((a, l) =>
     a + Math.max(1, Math.ceil(((l || '').length * M * k * 0.55) / colW)) * M * k * 1.1 + M * 0.024, 0);
+  // With a headline above them the items stay under its size and give up the height it takes.
+  const head = T.on ? headOf(fields) : '';
+  // 0.52: past that the scrim is fading and an accent kicker lands on the set (ttd proof)
+  const headW = width * (portrait ? 0.85 : 0.52);
+  const hPx = Math.min(headPx(head, T), M * 0.07);
+  const lines = (t: string, px: number, em: number, w: number) => Math.max(1, Math.ceil((t.length * px * em) / w));
+  const headH = !head ? 0
+    : (fields.kicker ? lines(fields.kicker, T.kicker(fields.kicker), 0.7, headW) * T.kicker(fields.kicker) * 1.1 : 0)
+      + lines(head, hPx, 0.55, headW) * hPx * 1.06 + M * 0.036;
   const itemK = T.on
-    ? ([0.066, 0.062, 0.056, 0.05].find((k) => blockH(k) <= height * 0.56) ?? 0.048)
+    ? ((head ? [0.06, 0.056, 0.05] : [0.066, 0.062, 0.056, 0.05])
+        .find((k) => blockH(k) <= (head ? Math.min(height * 0.56, height * 0.7 - headH) : height * 0.56)) ?? 0.048)
     : 0.058;
   const badge = T.on ? 0.066 : 0.052;
   return (
@@ -557,10 +577,16 @@ export const CvgList: React.FC<{fields: any}> = ({fields}) => {
                               : `0 ${width * 0.075}px ${T.on ? height * 0.2 : 0}px`}}>
         {fields.kicker ? (
           <div style={{
-            fontFamily: BRAND.font, fontWeight: 800, fontSize: T.lone(fields.kicker), letterSpacing: T.on ? 2 : 5,
-            lineHeight: T.on ? 1.1 : undefined, maxWidth: T.on && showWide ? width * 0.62 : undefined,
-            textTransform: 'uppercase', color: T.on ? W.ink : W.accent, marginBottom: M * 0.028,
+            fontFamily: BRAND.font, fontWeight: 800, fontSize: head ? T.kicker(fields.kicker) : T.lone(fields.kicker), letterSpacing: T.on ? 2 : 5,
+            lineHeight: T.on ? 1.1 : undefined, maxWidth: head ? headW : T.on && showWide ? width * 0.62 : undefined,
+            textTransform: 'uppercase', color: T.on && !head ? W.ink : W.accent, marginBottom: M * (head ? 0.008 : 0.028),
           }}>{fields.kicker}</div>
+        ) : null}
+        {head ? (
+          <div style={{
+            fontFamily: BRAND.font, fontWeight: 900, fontSize: hPx, lineHeight: 1.06, letterSpacing: -0.5,
+            color: W.ink, maxWidth: headW, marginBottom: M * 0.028, textWrap: 'balance' as any,
+          }}>{colorize(head, fields.accent, W.accent)}</div>
         ) : null}
         {items.map((it: any, i: number) => {
           const e = ease(frame, cues[i] ?? 8 + i * 16, 12);
@@ -616,6 +642,7 @@ export const CvgCompare: React.FC<{fields: any}> = ({fields}) => {
   const T = useCvgType();
   // phone type, landscape: short values use the room ("4" and "About 500" were 78 px in a
   // half-frame column); long ones step down so they stay above the captions
+  const head = T.on ? headOf(fields) : '';
   const lSize = !T.on ? 0.072 : vMax <= 8 ? 0.15 : vMax <= 14 ? 0.115 : vMax <= 30 ? 0.09 : vMax <= 70 ? 0.072 : 0.06;
   const Side: React.FC<{d: any; e: number; side: 'l' | 'r'}> = ({d, e, side}) => (
     <div style={{
@@ -678,15 +705,23 @@ export const CvgCompare: React.FC<{fields: any}> = ({fields}) => {
       {/* phone type, landscape: the world's own paper, and stronger. A fixed cream at .70 turned
           muddy grey over a dark set, and the type on it lost contrast (FTT, Teardown proofs). */}
       <AbsoluteFill style={{background: T.on && !portrait ? `rgba(${paperRgb(W.paper)},.88)` : 'rgba(242,237,224,.70)'}} />
-      {fields.kicker ? (
+      {fields.kicker || head ? (
         <AbsoluteFill style={{alignItems: 'center', justifyContent: 'flex-start',
-                              paddingTop: height * (portrait ? 0.07 : T.on ? 0.07 : 0.1)}}>
+                              paddingTop: height * (portrait ? 0.07 : head ? 0.05 : T.on ? 0.07 : 0.1)}}>
+          {fields.kicker ? (
           <div style={{
-            fontFamily: BRAND.font, fontWeight: 800, fontSize: T.lone(fields.kicker), letterSpacing: T.on ? 2 : 5,
+            fontFamily: BRAND.font, fontWeight: 800, fontSize: head ? T.kicker(fields.kicker) : T.lone(fields.kicker), letterSpacing: T.on ? 2 : 5,
             lineHeight: T.on ? 1.1 : undefined, maxWidth: T.on ? width * 0.88 : undefined,
             textAlign: 'center', textWrap: T.on ? 'balance' as any : undefined,
-            textTransform: 'uppercase', color: T.on ? W.ink : W.accent,
+            textTransform: 'uppercase', color: T.on && !head ? W.ink : W.accent,
           }}>{fields.kicker}</div>
+          ) : null}
+          {head ? (
+            <div style={{
+              fontFamily: BRAND.font, fontWeight: 900, fontSize: headPx(head, T), lineHeight: 1.06, letterSpacing: -0.5,
+              color: W.ink, textAlign: 'center', maxWidth: width * 0.88, marginTop: M * 0.008, textWrap: 'balance' as any,
+            }}>{colorize(head, fields.accent, W.accent)}</div>
+          ) : null}
         </AbsoluteFill>
       ) : null}
       <AbsoluteFill style={{flexDirection: portrait ? 'column' : 'row', alignItems: 'center',
@@ -702,8 +737,8 @@ export const CvgCompare: React.FC<{fields: any}> = ({fields}) => {
                             // 2026-08-30: with content-height sides the pair centres as a
                             // group, so the old 0.10 pushed it low and left a wide empty
                             // strip under the kicker.
-                            padding: portrait ? `${height * 0.06}px 0 ${height * 0.19}px`
-                              : T.on ? `${height * 0.13}px 0 ${height * 0.2}px` : 0}}>
+                            padding: portrait ? `${height * (head ? 0.16 : 0.06)}px 0 ${height * 0.19}px`
+                              : T.on ? `${height * (head ? 0.24 : 0.13)}px 0 ${height * 0.2}px` : 0}}>
         <Side d={L} e={eL} side="l" />
         <div style={portrait
           ? {height: 3, width: '38%', background: W.accent, opacity: 0.5}
