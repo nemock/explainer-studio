@@ -291,7 +291,11 @@ const SceneType: React.FC<{
           ? wide
             // the larger block runs lower, so the scrim has to as well or ink lands on the set
             ? `linear-gradient(180deg, rgba(${P},.93) 0%, rgba(${P},.84) 40%, rgba(${P},.5) 60%, rgba(${P},0) 76%)`
-            : `linear-gradient(180deg, rgba(${P},.90) 0%, rgba(${P},.62) 30%, rgba(${P},0) 56%)`
+            : topBand && sub && W.sub
+              // a portrait sub-line ends near 48% of the height, where the ramp below has faded
+              // to the dark set; hold the paper under it (fwf 9:16, 2026-12-24)
+              ? `linear-gradient(180deg, rgba(${P},.92) 0%, rgba(${P},.86) 40%, rgba(${P},.80) 49%, rgba(${P},0) 64%)`
+              : `linear-gradient(180deg, rgba(${P},.90) 0%, rgba(${P},.62) 30%, rgba(${P},0) 56%)`
           : `linear-gradient(180deg, rgba(${P},0) 0%, rgba(${P},.74) 26%, rgba(${P},.74) 74%, rgba(${P},0) 100%)`,
         opacity: 0.98,
       }} />
@@ -325,7 +329,7 @@ const SceneType: React.FC<{
           ) : null}
           {sub ? (
             <div style={{
-              fontFamily: BRAND.font, fontWeight: 700, fontSize: T.ts('sub', M * 0.026 * TS), color: W.accent,
+              fontFamily: BRAND.font, fontWeight: 700, fontSize: T.ts('sub', M * 0.026 * TS), color: W.sub ?? W.accent,
               marginTop: M * 0.02,
             }}>{sub}</div>
           ) : null}
@@ -390,7 +394,7 @@ export const CvgCta: React.FC<{fields: any}> = ({fields}) => {
           }}>{colorize(headline, fields.accent, W.accent)}</div>
           {fields.subkicker ? (
             <div style={{
-              fontFamily: BRAND.font, fontWeight: 700, fontSize: T.ts('sub', height * 0.024), color: W.accent,
+              fontFamily: BRAND.font, fontWeight: 700, fontSize: T.ts('sub', height * 0.024), color: W.sub ?? W.accent,
               marginTop: height * 0.016,
             }}>{fields.subkicker}</div>
           ) : null}
@@ -505,7 +509,10 @@ export const CvgList: React.FC<{fields: any}> = ({fields}) => {
   // phone type: the largest item size at which the whole list still fits above the captions,
   // never under the label floor. Estimated from wrapped line counts (900 weight ~0.55em).
   const labels: string[] = items.map((it: any) => (typeof it === 'string' ? it : (it.title || it.label || '')));
-  const colW = (showWide ? width * 0.56 : width * 0.85) - M * 0.066 - width * 0.016;
+  // 0.50, not 0.56 (2026-12-24): the sets start their art at about 0.6 of the width, and at
+  // 0.56 plus the left padding a long item ran onto it (visual review 12-13 and 12-20).
+  const itemW = width * 0.5;
+  const colW = (showWide ? itemW : width * 0.85) - M * 0.066 - width * 0.016;
   const blockH = (k: number) => labels.reduce((a, l) =>
     a + Math.max(1, Math.ceil(((l || '').length * M * k * 0.55) / colW)) * M * k * 1.1 + M * 0.024, 0);
   const itemK = T.on
@@ -533,8 +540,8 @@ export const CvgList: React.FC<{fields: any}> = ({fields}) => {
           day, and the landscape ramp failed the same way the portrait one had: FWF
           2026-10-02 slide 3 ran "Block 1: selling power since September 30" to ~78% of
           the width, so the date printed ink-on-ink over the violet set. The column is
-          now capped at 56% of the width (items wrap inside the light part instead of
-          crossing it) and the ramp holds .55 to 60% before clearing at 74%, which keeps
+          now capped at half the width (56% until 2026-12-24; items wrap inside the light
+          part instead of crossing it) and the ramp holds .55 to 60% before clearing at 74%, which keeps
           about 5:1 against the ink over the darkest ground. Scoped by world: Circumvent
           (the one client show on this family) still gets the original ramp and no cap. */}
       <AbsoluteFill style={{
@@ -563,7 +570,7 @@ export const CvgList: React.FC<{fields: any}> = ({fields}) => {
               display: 'flex', alignItems: 'center', gap: width * 0.016,
               transform: `translateX(${(1 - e) * -30}px)`, opacity: e,
               marginBottom: M * 0.024,
-              maxWidth: showWide ? width * 0.56 : undefined,
+              maxWidth: showWide ? itemW : undefined,
             }}>
               {/* `ordered: false` swaps the index badge for a plain paper chip. A statgrid
                   routes here on the Cvg worlds (no counter component exists), and numbering
@@ -577,6 +584,8 @@ export const CvgList: React.FC<{fields: any}> = ({fields}) => {
               }}>{fields.ordered === false ? '' : i + 1}</div>
               <div style={{
                 fontFamily: BRAND.font, fontWeight: 900, fontSize: M * itemK, color: W.ink, lineHeight: 1.1,
+                // even lines, so a wrap never strands one short word ("butane / 0", 2026-12-24)
+                textWrap: showWide ? 'balance' : undefined,
               }}>{label}</div>
             </div>
           );

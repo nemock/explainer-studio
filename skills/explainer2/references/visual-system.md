@@ -181,6 +181,10 @@ world, in landscape:
   the 52 px floor only when nothing fits there, never under `sub` (2026-12-06). A long step in a
   narrow column still lands near 50 px, which is column width, not sizing: author shorter steps.
 - **List:** the largest item size at which the whole list fits above the captions, floor 52 px.
+  Items stay in the left half of the frame (0.50W), clear of the set's art, and wrap into even
+  lines (2026-12-24).
+- **Sub-line colour:** the world's `sub` token when the accent is too pale to read there (`fwf`),
+  otherwise the accent (2026-12-24).
 
 Portrait keeps its own tiers, tuned against 4:5, with kickers and sub-lines on the scale.
 

@@ -55,6 +55,9 @@ export type PaperWorldTokens = {
   // chip/band fills — and on a LIGHT ground one value cannot do both: a fill light enough
   // for navy text on it is far too pale to read as text on cream (2026-08-07).
   kicker?: string;
+  // SUB-LINE text colour on the Cvg* scenes and end card. Defaults to `accent`; set it where
+  // the accent is too pale to read at sub-line size on the world's own scrim (2026-12-24).
+  sub?: string;
   // Visual upgrade (2026-11-01), both opt-in so an unproven world renders byte-identically:
   //   phoneType — the type scale in type.ts (phone-legible floors; a real slide heading in
   //               place of the lone uppercase kicker; content sized to the space)
@@ -185,6 +188,7 @@ export const PAPER_SHOW_FWF: PaperWorldTokens = {
   ground: '#2A1142', groundDeep: '#1D0B30', sheet: '#36185B', sheetAlt: '#757BBD',
   paper: '#F3EFFA', paperShade: '#DFD8EE', ink: '#2A1142',
   accent: '#757BBD', accentSoft: '#C7CCEA', shadow: 'rgba(15,5,30,.45)',
+  sub: '#5A3494',  // PAPER_FWF's violet: about 5.4:1 on the scene scrim, where the accent is 2.4:1
   hookSheet: '#F3EFFA', hookInk: '#2A1142',
 };
 
