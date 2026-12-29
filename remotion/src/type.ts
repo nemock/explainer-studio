@@ -72,7 +72,10 @@ export const useTypeScale = () => {
       let n = 1, w = 0;
       for (const word of words) {
         const ww = word.length * cw * px, sp = 0.3 * px;
-        if (ww > boxW) return Infinity;            // one word wider than the box: too big
+        // one word wider than the box: too big. Heavy capitals run ~0.64-0.68 em, past `cw`, so
+        // an all-caps word is held to 0.72 (#90: SCRAMBLED ran off a Short's hook card).
+        const caps = /[A-Z]{2}/.test(word) && word === word.toUpperCase();
+        if (word.length * (caps ? Math.max(cw, 0.72) : cw) * px > boxW) return Infinity;
         if (w === 0) w = ww;
         else if (w + sp + ww <= boxW) w += sp + ww;
         else { n += 1; w = ww; }
