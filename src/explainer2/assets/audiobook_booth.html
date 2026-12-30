@@ -331,6 +331,7 @@ async function useMic(deviceId) {
 $('mic').onchange = async () => {
   if (mode === 'recording' || !$('mic').value) return mic();
   micHand = $('mic').value;
+  $('mic').blur();
   const label = $('mic').selectedOptions[0].textContent;
   await mic();
   if (micLive()) BoothMic.remember(label);
@@ -901,7 +902,11 @@ function setMode(m) {
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
 document.addEventListener('keydown', async e => {
-  if (!sec || e.target.tagName === 'SELECT') return;
+  if (!sec) return;
+  // The Mic menu keeps keyboard focus after you pick a mic, and a focused menu takes the
+  // arrow keys for itself, so ↓ did nothing during a take (2026-12-30). Hand focus back
+  // to the page and treat the key as a booth key.
+  if (e.target.tagName === 'SELECT') { e.target.blur(); e.preventDefault(); }
   if (!$('modal').classList.contains('hidden')) {        // only Esc works while asking
     if (e.key === 'Escape') closeModal(false);
     e.preventDefault(); return;
@@ -1016,6 +1021,8 @@ async function doRedo() {
 /* ================= screens ================= */
 async function home() {
   if (mode === 'recording') await stopRec();
+  stopPlay();                                  // leaving the section stops playback (Dave, 2026-12-30)
+  if (mode === 'cut' || mode === 'preroll') { clearTimeout(readTimer); endPickup(); hideChunk(); }
   sec = null; $('home').classList.remove('hidden'); $('section').classList.add('hidden');
   $('dock').classList.add('hidden'); $('homeBtn').classList.add('hidden'); setMode('idle'); say('');
   $('clockLbl').textContent = 'book';

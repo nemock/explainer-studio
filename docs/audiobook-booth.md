@@ -28,7 +28,7 @@ Same keys as the video booth (2026-12-04 keymap, 2026-12-13 flub):
 | Space (cut mode) | hear the 4 s before the cut again |
 | R (cut mode) | punch: cut there, play 2.5 s of pre-roll, record from the cut |
 | U / Shift+U | undo / redo the last cut or take (nothing is ever deleted) |
-| ↑ / ↓ | move your place marker between passages |
+| ↑ / ↓ | move your place marker a paragraph at a time; works during a take and never stops it |
 | Esc | leave cut mode (also cancels the pre-roll) |
 
 ### Flub, as in the video booth
