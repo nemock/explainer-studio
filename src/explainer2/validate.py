@@ -101,7 +101,10 @@ def _meta_issues(meta, manifest):
     for field in ("title", "description", "tags"):
         if not meta.get(field):
             out.append(f"package/meta.json '{field}' is empty — the upload consumes it directly")
-    chapters = re.findall(r"^((?:\d+:)?\d?\d:\d\d)\s+\S", meta.get("description", ""), flags=re.M)
+    # A "Corrections:" section (YouTube's own format, placed after the chapters) also uses
+    # timestamp lines; they are not chapters (#90, 2026-12-30).
+    chapter_text = re.split(r"^Corrections?:\s*$", meta.get("description", ""), flags=re.M)[0]
+    chapters = re.findall(r"^((?:\d+:)?\d?\d:\d\d)\s+\S", chapter_text, flags=re.M)
     if chapters:
         secs = [_mmss(c) for c in chapters]
         if secs[0] != 0:
