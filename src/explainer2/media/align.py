@@ -97,8 +97,9 @@ def run(proj):
         if not sw:
             continue
         a, b = sw[0]["start"], sw[-1]["end"]
-        srt.append(f"{i+1}\n{_ts(a)} --> {_ts(b)}\n{seg['text']}\n")
-        vtt.append(f"{_ts(a,'.')} --> {_ts(b,'.')}\n{seg['text']}\n")
+        text = " ".join(seg["text"].split())  # a blank line ends an SRT/VTT cue
+        srt.append(f"{i+1}\n{_ts(a)} --> {_ts(b)}\n{text}\n")
+        vtt.append(f"{_ts(a,'.')} --> {_ts(b,'.')}\n{text}\n")
     (proj.captions_dir / "captions.srt").write_text("\n".join(srt))
     (proj.captions_dir / "captions.vtt").write_text("\n".join(vtt))
 
