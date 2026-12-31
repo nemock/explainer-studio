@@ -139,9 +139,21 @@ def main():
                              webm(audio(("r", 1.0), ("w", 2.0), ("r", 1.0))))
             assert code == 200 and r["ok"], r
             near(len(read(cur)) / SR, n / SR, 0.12)
-        # 9. An approved take has no yellow words: his ruling outranks the transcript.
+        # 9. Reopened while a render holds whisper off: asking where a yellow word is cannot
+        #    be answered yet, but the word stays yellow (2026-12-31: it vanished).
         b.checked()
-        assert b.card()["flags"]
+        flags = b.card()["flags"]
+        assert flags
+        real, recorder._render_active = recorder._render_active, lambda: True
+        try:
+            b2 = Booth(proj)
+            assert b2.card()["flags"] == flags
+            assert b2.call("/locate?seg=0&w0=6&w1=6")[1]["status"] in ("pending", "deferred")
+            b2.wait(lambda: b2.card()["drift"]["status"] == "deferred")
+            assert b2.card()["flags"] == flags, b2.card()
+        finally:
+            recorder._render_active = real
+        # 10. An approved take has no yellow words: his ruling outranks the transcript.
         assert post("/approve", {"seg": 0, "on": True})[1]["ok"] and b.card()["flags"] == []
     print("ok: yellow words and sentence replacement in the video booth")
 

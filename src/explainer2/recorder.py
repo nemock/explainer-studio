@@ -419,6 +419,7 @@ def run(proj, open_browser=True):
     backed_up = set()                # files already snapshotted to .pre-booth.bak this session
     qc_cache = {}                    # stem -> (mtime, qc dict)
     drift_state = {}                 # stem -> {"status": ..., "drift": float, "asr_text": str}
+    heard = {}                       # stem -> (take_sig, transcript): the last one of that take, whatever drift_state says
     words_state = {}                 # stem -> {"sig": take_sig, "words": [[w, start, end]]} (flub highlight)
     words_tried = set()              # (stem, sig) whisper has already been asked about this session
     drift_q = queue.Queue()
@@ -587,11 +588,12 @@ def run(proj, open_browser=True):
         Runs before the server opens, so a Finish can never beat it. The verdict comes from
         the stored transcript against the card's text NOW; a re-recorded card has a new
         wav, matches nothing here, and backfill queues it."""
-        from .media.adlib import _drift, load_transcripts, saved_transcript
+        from .media.adlib import _drift, load_transcripts, saved_transcript, take_sig
         saved = load_transcripts(work_dir)
         for s in cur["segs"]:
             asr = saved_transcript(saved, wav(s["id"]))
             if asr is not None:
+                heard[cur["stem"][s["id"]]] = (take_sig(wav(s["id"])), asr)
                 drift_state[cur["stem"][s["id"]]] = {"status": "done", "asr_text": asr,
                                                      "drift": _drift(s["text"], asr)}
 
@@ -647,6 +649,7 @@ def run(proj, open_browser=True):
                 d = _drift(c["text"] if c else "", asr)
                 # a re-take may have landed mid-transcription — only publish if still current
                 if take_sig(f) == sig:
+                    heard[st] = (sig, asr)
                     if getattr(asr, "words", None):
                         words_state[st] = {"sig": sig, "words": list(asr.words)}
                     drift_state[st] = {"status": "done", "drift": d, "asr_text": asr}
@@ -788,13 +791,14 @@ def run(proj, open_browser=True):
 
     def questioned(sid, checks, approvals=None):
         """The card's yellow words: what the transcript of this take heard differently, minus
-        what the operator cleared. An approved take has none: that ruling outranks a transcript."""
+        what the operator cleared. An approved take has none: that ruling outranks a transcript.
+        A take waiting to be transcribed again (for its word times) keeps the words it has."""
         from .media.adlib import is_approved, take_sig
-        dr = drift_state.get(cur["stem"][sid]) or {}
-        if not recorded(sid) or dr.get("status") != "done" or is_approved(work_dir, wav(sid), approvals):
+        sig, asr = heard.get(cur["stem"][sid]) or (None, "")
+        if not recorded(sid) or not sig or take_sig(wav(sid)) != sig or is_approved(work_dir, wav(sid), approvals):
             return []
-        return wordcheck.open_words((card(sid) or {}).get("text", ""), dr.get("asr_text", ""),
-                                    wordcheck.cleared(checks, cur["stem"][sid], take_sig(wav(sid))))
+        return wordcheck.open_words((card(sid) or {}).get("text", ""), asr,
+                                    wordcheck.cleared(checks, cur["stem"][sid], sig))
 
     def cut_points(sid):
         """/pauses: the cut points of this card's take. Once whisper's word times for this
