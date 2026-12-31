@@ -170,6 +170,18 @@
   /* words a cut keeps; the blue matches the kept part of the waveform. No padding: nothing reflows */
   .read { background:rgba(58,143,176,.30); color:#B9CBD8; border-radius:4px;
     -webkit-box-decoration-break:clone; box-decoration-break:clone; }
+  /* yellow: the transcript heard something else, worth a listen. blue: the picked sentence.
+     Same look as the audiobook booth; no padding, so nothing reflows */
+  #fText .w { cursor:pointer; }
+  .w.flag { background:#4A3608; color:#FFD36B; border-radius:4px; box-shadow:0 0 0 3px #4A3608; cursor:pointer; }
+  .w.sel { background:#0E2C3E; border-radius:3px; box-shadow:0 0 0 3px #0E2C3E; }
+  .w.flag.sel { background:#5A420A; box-shadow:0 0 0 3px #5A420A; }
+  #cutBar.fix { border-color:#2B6E86; background:#0B1A23; }
+  #cutBar.fix #cutMsg { color:#CDEFFA; }
+  #cutBar.fix.yellow { border-color:#7A5A1E; background:#171208; }
+  #cutBar.fix.yellow #cutMsg { color:#FFD36B; }
+  #cutKeys button { min-height:34px; padding:0 12px; font-size:13px; margin-right:8px; }
+  #cutKeys button.good { background:#0D1F18; border-color:#1E4D3A; color:var(--good); }
   /* slide mini-preview */
   #slidePrev { position:absolute; right:22px; bottom:20px; z-index:3; width:250px; aspect-ratio:16/9;
     background:radial-gradient(120% 120% at 50% 30%, #0F1A22 0%, #080B0F 70%); border:1px solid var(--line2); border-radius:10px;
@@ -255,6 +267,7 @@
     <span><kbd>R</kbd> record · mid-take: retake</span>
     <span><kbd>Space</kbd> play / pause · mid-take: stop</span>
     <span><kbd>F</kbd> flub: back to the last pause, read on</span>
+    <span>click a word: hear or re-read its sentence</span>
     <span><kbd>Enter</kbd> keep &amp; roll next</span>
     <span><kbd>C</kbd> tail of previous, then record</span>
     <span><kbd>T</kbd> takes</span>
@@ -313,6 +326,7 @@ let flubId = null;            // F pressed on this card: open cut mode once its 
 let cut = null;               // cut mode: { id, buf, cands, i, preroll, src, words }
 let pick = null;              // a pickup recording: { id, t } (the cut bar stays up while it runs)
 let pinnedId = null;          // card whose text is held in place from F until the pickup is saved
+let fix = null;               // a picked sentence: { id, w0, w1, flag, loc, status, buf, src, mode, prev, take, note }
 let wordsPoll = null;         // re-asks /pauses until the take's word times are in
 const WPM = 150;
 const $ = id => document.getElementById(id);
@@ -400,7 +414,7 @@ let micWait = null;
 function micChanged() {
   clearTimeout(micWait);
   micWait = setTimeout(() => {
-    if (activeId !== null || cdTimer || cut || pick || rtBusy) return micChanged();
+    if (activeId !== null || cdTimer || cut || pick || fixBusy() || rtBusy) return micChanged();
     const cur = micLive();
     if (cur && BoothMic.isBuiltin(cur.label)) micHand = null;      // a studio mic may have arrived
     refreshMic().catch(() => {});
@@ -582,6 +596,37 @@ function sayHtml(s, read = null) {
   return h;
 }
 
+/* The card text with every word clickable: yellow where the transcript heard something else,
+   blue for the picked sentence. Word numbers count whitespace tokens, as the server does. */
+function wordsHtml(s) {
+  const guide = [];                          // [offset after the name, how to say it]
+  (s.say || []).forEach(([name, ph]) => {
+    const re = new RegExp(`(?<![A-Za-z])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, 'g');
+    for (const m of s.text.matchAll(re)) guide.push([m.index + m[0].length, ph]);
+  });
+  guide.sort((a, b) => a[0] - b[0]);
+  const on = fix && fix.id === s.id ? fix : null;
+  let h = '', last = 0, i = 0;
+  for (const m of s.text.matchAll(/\S+/g)) {
+    const end = m.index + m[0].length;
+    let p = m.index, inner = '';
+    for (const [at, ph] of guide) if (at > m.index && at <= end) {
+      inner += `${escHtml(s.text.slice(p, at))} <span class="say">[${escHtml(ph)}]</span>`; p = at;
+    }
+    const n = (s.flags || []).findIndex(f => i >= f.w0 && i <= f.w1);
+    const cls = 'w' + (n >= 0 ? ' flag' : '') + (on && i >= on.w0 && i <= on.w1 ? ' sel' : '');
+    h += escHtml(s.text.slice(last, m.index))
+      + `<span class="${cls}" data-i="${i}"${n >= 0 ? ` data-f="${n}"` : ''}>${inner}${escHtml(s.text.slice(p, end))}</span>`;
+    last = end; i++;
+  }
+  return h + escHtml(s.text.slice(last));
+}
+const nFlags = s => (s.recorded && activeId !== s.id && savingId !== s.id && s.flags || []).length;
+function flagChip(s) {
+  const n = nFlags(s);
+  return n ? `<span class="chip click" style="color:#FFD36B" data-flags="${s.id}" title="The transcript heard these words differently. Click to listen">● ${n} to check</span>` : '';
+}
+
 /* One plain status per card: a coloured strip plus a short reason. The reason comes
    from the same sources the chips used (re-record marks, audio QC, approval). */
 function cardStatus(s) {
@@ -619,10 +664,10 @@ function render() {
     const locked = isSaving;   // only the card mid-save is locked; others stay recordable
     card.innerHTML =
       `<div class="meta"><span class="cid">${String(s.id + 1).padStart(2, '0')}</span> ${statusHtml(s)}
-        ${s.edited ? '<span class="chip">edited</span>' : ''} ${driftChip(s)} ${approveBox(s)}
+        ${s.edited ? '<span class="chip">edited</span>' : ''} ${flagChip(s)} ${driftChip(s)} ${approveBox(s)}
         <span class="right">${s.slide}${beat} · ${s.recorded ? '' : '~'}${readTime(s.text)}s</span></div>
        ${s.device ? `<div class="device">${s.device}</div>` : ''}
-       <div class="script">${sayHtml(s)}</div>
+       <div class="script">${nFlags(s) ? wordsHtml(s) : sayHtml(s)}</div>
        ${s.note ? `<div class="sub">${s.note}</div>` : ''}
        <div class="row">
          <button data-rec="${s.id}" class="${activeId === s.id ? 'rec' : s.recorded ? 'ghost' : ''}" ${locked ? 'disabled' : ''}>${label}</button>
@@ -632,7 +677,9 @@ function render() {
        </div>`;
     // click the card body (not its buttons/player) to make it the Focus Mode target
     card.addEventListener('click', e => {
-      if (e.target.closest('button, audio, a, textarea, label, input')) return;
+      if (e.target.closest('button, audio, a, textarea, label, input, .chip.click')) return;
+      const w = e.target.closest('.w.flag');
+      if (w) return goFlag(s.id, +w.dataset.f);
       fIdx = i; focusEntered = true;
       render();
     });
@@ -651,6 +698,8 @@ function wireCommon(root) {
     b.addEventListener('click', () => openTakes(parseInt(b.dataset.takes))));
   root.querySelectorAll('[data-diff]').forEach(b =>
     b.addEventListener('click', () => openDiff(parseInt(b.dataset.diff))));
+  root.querySelectorAll('[data-flags]').forEach(b =>
+    b.addEventListener('click', () => goFlag(parseInt(b.dataset.flags))));
   root.querySelectorAll('[data-approve]').forEach(b =>
     b.addEventListener('change', async () => {
       const r = await fetch('/approve', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -667,15 +716,17 @@ function progress() {
   const pill = $('state'), busy = activeId !== null;
   pill.textContent = busy ? 'recording' : 'ready'; pill.className = 'pill' + (busy ? ' rec' : '');
   document.body.classList.toggle('rec', busy);
+  const check = segs.reduce((a, s) => a + nFlags(s), 0);
   const total = segs.reduce((a, s) => a + readTime(s.text), 0);
   $('progress').textContent =
-    `${n} of ${segs.length} recorded` + (need ? ` · ${need} need${need === 1 ? 's' : ''} a retake` : '') + ` · ~${Math.floor(total / 60)}m${String(total % 60).padStart(2, '0')}s read`;
+    `${n} of ${segs.length} recorded` + (need ? ` · ${need} need${need === 1 ? 's' : ''} a retake` : '') + (check ? ` · ${check} to check` : '') + ` · ~${Math.floor(total / 60)}m${String(total % 60).padStart(2, '0')}s read`;
   $('finishBtn').disabled = n < segs.length;
 }
 
 /* ---------------- focus mode ---------------- */
 function setView(v) {
-  if (activeId !== null || cdTimer || cut) return;
+  if (activeId !== null || cdTimer || cut || fixBusy()) return;
+  closeFix();
   view = v;
   $('focus').classList.toggle('on', v === 'focus');
   $('viewBtn').innerHTML = v === 'focus' ? 'List <kbd>Tab</kbd>' : 'Focus <kbd>Tab</kbd>';
@@ -698,7 +749,8 @@ function focusRender() {
   if (!s) return;
   if (pinnedId === s.id) {                     // flub in progress: only the status line may change
     const st = $('fStatus');
-    st.innerHTML = activeId === s.id ? '<kbd>F</kbd> flub' : savingId === s.id ? 'Saving…' : '';
+    if (fix) paintWords();
+    st.innerHTML = activeId === s.id && !fix ? '<kbd>F</kbd> flub' : savingId === s.id ? 'Saving…' : '';
     st.className = 'none';
     return;
   }
@@ -706,7 +758,7 @@ function focusRender() {
   $('fSlide').textContent = s.slide + (s.beat ? ` · ${s.beat}` : '');
   $('fEdited').style.display = s.edited ? '' : 'none';
   $('fQc').innerHTML = activeId === s.id ? '' : statusHtml(s);
-  $('fDrift').innerHTML = `${driftChip(s)} ${approveBox(s)}`;
+  $('fDrift').innerHTML = `${flagChip(s)} ${driftChip(s)} ${approveBox(s)}`;
   wireCommon($('fTop'));
   const st = $('fStatus');
   if (savingId === s.id) { st.textContent = 'Saving…'; st.className = ''; }
@@ -714,7 +766,7 @@ function focusRender() {
   else { st.textContent = `card says ~${readTime(s.text)}s`; st.className = 'none'; }
   $('fDevice').textContent = s.device || '';
   const ft = $('fText');
-  ft.innerHTML = sayHtml(s);
+  ft.innerHTML = s.recorded && activeId !== s.id && savingId !== s.id ? wordsHtml(s) : sayHtml(s);
   // teleprompter sizing: shrink long cards so they (mostly) fit without scrolling
   const wc = (s.text.match(/\S+/g) || []).length;
   ft.style.fontSize = wc > 110 ? 'clamp(21px, 2.1vw, 29px)'
@@ -765,7 +817,8 @@ async function renderSlidePrev(s) {
 }
 
 function focusNav(d) {
-  if (activeId !== null || cdTimer || cut) return;
+  if (activeId !== null || cdTimer || cut || fixBusy()) return;
+  closeFix();
   fIdx = Math.min(segs.length - 1, Math.max(0, fIdx + d));
   focusRender();
 }
@@ -800,6 +853,7 @@ function recClockStart(expected, from = 0) {
   recTick = setInterval(() => {
     const t = (Date.now() - recT0) / 1000;
     $('recClock').textContent = fmtT(t);
+    if (fix) $('cutMsg').textContent = `Recording the sentence · ${fmtT(t)}`;
     if (pick) $('cutMsg').textContent = `Recording from ${fmtT(pick.t)} · ${fmtT(t)}`;
     const p = $('pace');
     p.textContent = `/ ~${fmtT(expected)}`;
@@ -809,6 +863,7 @@ function recClockStart(expected, from = 0) {
 
 /* ---------------- record core ---------------- */
 // punch = { t, len } records a flub pickup: the server joins it onto the card's take at t
+// punch = { fix: true } records the picked sentence (fixStopped takes it from there)
 async function startRec(id, punch = null) {
   if (rec && rec.state === 'recording') return;
   // Only the card that's mid-save is blocked (recording the NEXT card during a
@@ -819,12 +874,13 @@ async function startRec(id, punch = null) {
   for (let w = 0; savingId === id && w < 60; w++) await new Promise(r => setTimeout(r, 50));
   if (savingId === id) return;
   try { await ensureMic(); }
-  catch (e) { endPick(); flashStatus('Not recording: no mic', 4000); return; }      // the banner says why
+  catch (e) { endPick(); if (fix) fixNote('Not recording: no mic.'); flashStatus('Not recording: no mic', 4000); return; }      // the banner says why
   chunks = []; activeId = id;
   rec = new MediaRecorder(stream, { mimeType: 'audio/webm' });
   rec.ondataavailable = e => chunks.push(e.data);
   rec.onstop = async () => {
     const blob = new Blob(chunks, { type: 'audio/webm' });
+    if (punch && punch.fix) return fixStopped(id, blob);
     activeId = null; savingId = id;
     $('focus').classList.remove('recording', 'pickup'); document.body.classList.remove('rec');
     // a pickup keeps its view until it is saved; Enter and R leave it at once
@@ -890,7 +946,7 @@ async function startRec(id, punch = null) {
   if (view === 'focus') {
     $('focus').classList.add('recording');
     if (punch) $('focus').classList.add('pickup');
-    recClockStart(readTime(s ? s.text : ''), punch ? punch.t : 0);
+    recClockStart(readTime(s ? s.text : ''), punch && punch.t || 0);
   }
   document.body.classList.add('rec');
   render(); if (view === 'focus') focusRender();
@@ -1053,6 +1109,232 @@ function cutKey(e) {
   else if (k === 'arrowright') { cut.i = Math.max(0, cut.i - 1); showCut(); }
 }
 
+/* ---------------- a sentence, or a yellow word: hear it, clear it, read it again ----------------
+   Same as the audiobook booth. A click on a word of a recorded card picks its sentence
+   (Shift-click takes in more); a yellow word plays at once with a lead-in. R plays a pre-roll
+   and records just that sentence; the server puts it where the old one was and keeps the rest. */
+const fixBusy = () => !!fix && ['preroll', 'rec', 'saving'].includes(fix.mode);
+function sentenceAt(text, w0, w1 = w0) {
+  const t = text.match(/\S+/g) || [], n = t.length;
+  const end = k => /[.!?…]["'”’)\]]*$/.test(t[k]) && !/^["'“‘(\[]*(?:(?:Dr|Mr|Mrs|Ms|St|vs|Inc|Jr|Sr|No)\.|(?:[A-Za-z]\.)+)$/.test(t[k]);
+  while (w0 > 0 && !end(w0 - 1)) w0--;
+  while (w1 < n - 1 && !end(w1)) w1++;
+  return { w0, w1 };
+}
+function paintWords() {
+  const s = segs.find(x => x.id === fix.id);
+  if (s && view === 'focus' && (focusSeg() || {}).id === fix.id) $('fText').innerHTML = wordsHtml(s);
+}
+function goFlag(id, n = null) {              // from the list or a "to check" chip: the next yellow word
+  const s = segs.find(x => x.id === id);
+  if (!s || !nFlags(s) || activeId !== null || cdTimer || cut || pick || fixBusy()) return;
+  if (n === null) n = fix && fix.id === id && fix.flag ? (s.flags.findIndex(f => f.w0 === fix.flag.w0) + 1) % s.flags.length : 0;
+  if (view !== 'focus' || (focusSeg() || {}).id !== id) {
+    closeFix(); fIdx = segs.indexOf(s); focusEntered = true;
+    if (view === 'focus') focusRender(); else setView('focus');
+  }
+  const f = s.flags[n];
+  openFix(id, sentenceAt(s.text, f.w0, f.w1), f);
+}
+async function openFix(id, span, flag = null) {
+  if (activeId !== null || savingId === id || cdTimer || cut || pick || contAudio || fixBusy()) return;
+  const buf = fix && fix.id === id ? fix.buf : null;
+  fixStop();
+  document.querySelectorAll('audio').forEach(a => a.pause());
+  pin(id);
+  const me = fix = { id, ...span, flag, loc: null, status: 'pending', buf, src: null, mode: 'pick', note: '' };
+  paintWords(); showFix();
+  const w = $('fText').querySelector('.w.sel');
+  if (w) w.scrollIntoView({ block: 'nearest' });
+  if (!buf) {
+    try { me.buf = await loadClip(id); } catch (e) { console.error('sentence', e); }
+    if (fix !== me) return;
+    if (!me.buf) { closeFix(); flashStatus('Could not open the take', 4000); return; }
+    showFix();
+  }
+  locateFix(me, !!flag);
+}
+async function loadClip(id) {
+  if (!audioCtx) audioCtx = new AudioContext();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx.decodeAudioData(await fetch('/clip?seg=' + id, { cache: 'no-store' }).then(r => r.arrayBuffer()));
+}
+async function locateFix(me, playIt) {
+  let r = null;
+  try {
+    r = await fetch(`/locate?seg=${me.id}&w0=${me.w0}&w1=${me.w1}` + (me.flag ? `&m0=${me.flag.w0}&m1=${me.flag.w1}` : '')).then(x => x.json());
+  } catch (e) {}
+  if (fix !== me || me.mode !== 'pick') return;
+  me.status = (r || {}).status || 'none'; me.loc = me.status === 'ok' ? r : null;
+  showFix();
+  if (me.loc && playIt) fixPlay();
+  if (me.status === 'pending' || me.status === 'deferred') setTimeout(() => fix === me && locateFix(me, playIt), 1000);
+}
+function fixStop() { if (fix && fix.src) { fix.src.onended = null; fix.src.stop(); fix.src = null; } }
+function fixRun(from, to, onend) {
+  fixStop();
+  const me = fix, src = me.src = audioCtx.createBufferSource(), at = Math.max(0, from);
+  src.buffer = me.buf; src.connect(audioCtx.destination);
+  src.onended = () => { if (fix === me && me.src === src) { me.src = null; if (onend) onend(); } };
+  src.start(0, at, Math.max(0.05, to - at));
+}
+function fixPlay() {                         // Space: play, or stop what is playing
+  if (fix.src) return fixStop();
+  const L = fix.loc, T = fix.take;
+  if (fix.mode === 'done') fixRun(T.start - 2.5, T.start + T.len + 1.5);
+  else if (L && fix.flag) fixRun(L.m0 - 3, L.m1 + 1.5);
+  else if (L) fixRun(L.a - 1.2, L.b + 0.8);
+}
+function fixNote(text) { fix.mode = 'pick'; fix.note = text; showFix(); }
+function showFix() {
+  const f = fix, F = f.flag, m = f.mode, bar = $('cutBar'), s = segs.find(x => x.id === f.id);
+  bar.classList.add('on', 'fix');
+  bar.classList.toggle('rec', m === 'rec');
+  bar.classList.toggle('yellow', !!F && m === 'pick');
+  const why = { pending: 'finding it in the recording…', deferred: 'finding it once the render is done…',
+    none: 'no transcript for this take, so it cannot be placed. Esc, then F or R.',
+    notfound: 'not in this take. Esc, then R reads the whole card again.' }[f.status];
+  $('cutMsg').textContent = m === 'preroll' ? 'Pre-roll… then read the sentence'
+    : m === 'rec' ? 'Recording the sentence' : m === 'saving' ? 'Putting it in place…'
+    : m === 'done' ? 'Sentence replaced. Everything after it is unchanged.'
+    : (f.note ? f.note + ' ' : '')
+      + (F ? `Worth a listen: “${F.text}” · the transcript ${F.heard ? `heard “${F.heard}”` : 'did not hear it'}` : 'Sentence')
+      + (f.loc ? ` · at ${fmtT(F ? f.loc.m0 : f.loc.t0)}` : ` · ${why}`);
+  const b = (id, cls, label, key) => `<button id="${id}" class="${cls}">${label}${key ? ` <kbd>${key}</kbd>` : ''}</button>`;
+  $('cutKeys').innerHTML = m === 'preroll' ? '<kbd>Esc</kbd> cancel'
+    : m === 'rec' ? '<kbd>R</kbd> or <kbd>Space</kbd> stop · <kbd>F</kbd> start the sentence again · <kbd>Esc</kbd> cancel, keep the old one'
+    : m === 'saving' ? '&nbsp;'
+    : m === 'done' ? b('fxPlay', '', '▶ Hear it in place', 'Space') + b('fxRec', 'ghost', '● Try again', 'R') + b('fxUndo', 'ghost', 'Bring back the old one', 'U') + '<kbd>Esc</kbd> done'
+    : (f.loc ? b('fxPlay', '', '▶ Listen', 'Space') + b('fxRec', 'ghost', '● Re-record this sentence', 'R') : '')
+      + (F ? b('fxOk', 'good', '✓ Sounds fine') : '') + '<kbd>Esc</kbd> close'
+      + (F ? '' : ' · <kbd>Shift</kbd>-click takes in the next sentence too');
+  const wire = (id, fn) => { if ($(id)) $(id).onclick = e => { e.currentTarget.blur(); fn(); }; };
+  wire('fxPlay', fixPlay); wire('fxOk', fixOk); wire('fxUndo', () => fixUndo(false));
+  wire('fxRec', () => m === 'done' ? fixUndo(true) : fixRecord());
+  drawFix();
+}
+function drawFix() {
+  const cv = $('cutWave'), g = cv.getContext('2d'), W = cv.width, H = cv.height, f = fix;
+  g.clearRect(0, 0, W, H);
+  if (!f.buf) return;
+  const d = f.buf.duration, x = f.buf.getChannelData(0), N = 500, k = Math.floor(x.length / N), L = f.loc, T = f.take;
+  const a = f.mode === 'done' ? T.start : L ? L.a : -1, z = f.mode === 'done' ? T.start + T.len : L ? L.b : -1;
+  if (z > a) { g.fillStyle = '#4CC9F022'; g.fillRect(a / d * W, 0, (z - a) / d * W, H); }
+  for (let n = 0; n < N; n++) {
+    let p = 0; for (let m = n * k; m < (n + 1) * k; m += 8) p = Math.max(p, Math.abs(x[m]));
+    const h = Math.max(2, Math.max(0, (20 * Math.log10(p + 1e-9) + 60) / 60) * H), t = (n + 0.5) / N * d;
+    g.fillStyle = f.mode !== 'done' && f.flag && L && t >= L.m0 && t <= L.m1 ? '#FFD36B' : t >= a && t <= z ? '#4CC9F0' : '#2B5A6E';
+    g.fillRect(n / N * W, (H - h) / 2, W / N - 1, h);
+  }
+  if (z > a) { g.fillStyle = '#4CC9F0'; g.fillRect(a / d * W - 2, 0, 4, H); g.fillRect(z / d * W - 2, 0, 4, H); }
+}
+async function fixRecord() {
+  const me = fix;
+  if (!me || !me.loc || me.mode !== 'pick') return;
+  me.mode = 'preroll'; me.note = ''; showFix();
+  const go = () => {
+    if (fix !== me || me.mode !== 'preroll') return;
+    me.mode = 'rec'; showFix();
+    startRec(me.id, { fix: true });
+  };
+  try { await ensureMic(); } catch (e) { if (fix === me) fixNote('Not recording: no mic.'); return; }
+  if (fix !== me || me.mode !== 'preroll') return;
+  if (me.loc.a < 0.5) countdownThen(go);     // the card opens with it: nothing before it to play
+  else fixRun(me.loc.a - 2.5, me.loc.a, go);
+}
+async function fixStopped(id, blob) {
+  const me = fix, L = me.loc;
+  activeId = null;
+  $('focus').classList.remove('recording', 'pickup'); document.body.classList.remove('rec');
+  if (recTick) { clearInterval(recTick); recTick = null; $('pace').textContent = ''; }
+  if (me.redo || me.drop) {
+    const again = me.redo;
+    me.redo = me.drop = false; me.mode = 'pick';
+    render(); showFix();
+    if (again) fixRecord();
+    return;
+  }
+  savingId = id; me.mode = 'saving'; showFix(); render();
+  let j = {};
+  try {
+    j = await fetch(`/save?seg=${id}&cut=${L.a}&end=${L.b}&lead=${L.lead}&tail=${L.tail}&w0=${me.w0}&w1=${me.w1}`,
+      { method: 'POST', body: blob }).then(r => r.json());
+    if (j.ok) { me.old = me.buf; me.buf = await loadClip(id); me.prev = j.prev; me.take = j.take; }
+  } catch (e) { console.error('sentence save failed', e); }
+  savingId = null;
+  if (j.ok) me.mode = 'done';
+  else { me.mode = 'pick'; me.note = /no voice/.test(j.error || '') ? 'Nothing was said, so the old sentence is still there.'
+    : `The new reading was not saved (${j.error || 'see booth log'}). The old sentence is still there.`; }
+  await loadSegs();
+  if (fix === me) showFix();
+}
+async function fixUndo(again) {              // put the old take back; again = and read the sentence once more
+  const me = fix;
+  if (!me || me.mode !== 'done') return;
+  fixStop(); me.mode = 'saving'; showFix();
+  const r = await fetch('/promote', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ seg: me.id, take: me.prev }) }).catch(() => null);
+  if (!r || !r.ok) { me.mode = 'done'; showFix(); alert('Could not bring the old one back. It is in Takes (T).'); return; }
+  me.buf = me.old; me.take = null; me.mode = 'pick'; me.note = 'The old one is back.';
+  await loadSegs();
+  if (fix !== me) return;
+  showFix();
+  if (again) fixRecord();
+}
+async function fixOk() {
+  const { id, flag } = fix;
+  const r = await fetch('/wordok', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ seg: id, w0: flag.w0, w1: flag.w1, text: flag.text }) }).catch(() => null);
+  if (!r || !r.ok) { if (fix) fixNote('Could not save that.'); return; }
+  closeFix();
+  await loadSegs();
+  flashStatus('Cleared');
+}
+function closeFix() {
+  if (!fix) return;
+  fixStop();
+  fix = null;
+  $('cutBar').classList.remove('on', 'rec', 'fix', 'yellow');
+  unpin();
+}
+function fixKey(e) {                         // true: the key was for the sentence bar
+  const k = e.key.toLowerCase(), m = fix.mode;
+  if (e.metaKey || e.ctrlKey || e.altKey) return false;
+  if (fixBusy()) {
+    e.preventDefault();
+    if (e.repeat) return true;
+    if (m === 'preroll' && k === 'escape') { cancelCountdown(); fixStop(); fix.mode = 'pick'; showFix(); }
+    else if (m === 'rec' && activeId !== null) {
+      if (k === 'f') fix.redo = true;
+      else if (k === 'escape') fix.drop = true;
+      else if (![' ', 'r', 'enter'].includes(k)) return true;
+      stopRec();
+    }
+    return true;
+  }
+  if ([' ', 'p', 'r', 'u', 'escape'].includes(k)) {
+    e.preventDefault();
+    if (e.repeat) return true;
+    if (k === 'escape') { if (fix.src) fixStop(); else closeFix(); }
+    else if (k === 'r') { if (m === 'done') fixUndo(true); else fixRecord(); }
+    else if (k === 'u') { if (m === 'done') fixUndo(false); }
+    else fixPlay();
+    return true;
+  }
+  if (['tab', 'enter', 'arrowleft', 'arrowright', 'f', 'c', 't', 'e'].includes(k)) closeFix();   // then it does what it always does
+  return false;
+}
+$('fText').addEventListener('click', e => {
+  const w = e.target.closest('.w'), s = focusSeg();
+  if (!w || !s || !s.recorded || window.getSelection().toString() && !e.shiftKey) return;
+  const i = +w.dataset.i;
+  if (w.dataset.f !== undefined && !e.shiftKey) return goFlag(s.id, +w.dataset.f);
+  let span = sentenceAt(s.text, i);
+  if (e.shiftKey && fix && fix.id === s.id) span = { w0: Math.min(fix.w0, span.w0), w1: Math.max(fix.w1, span.w1) };
+  window.getSelection().removeAllRanges();
+  openFix(s.id, span);
+});
+
 /* continuity: play the tail of the previous card, then roll into this one */
 function continuity() {
   const s = focusSeg();
@@ -1073,7 +1355,7 @@ function continuity() {
 
 /* ---------------- room tone ---------------- */
 async function roomTone() {
-  if (rtBusy || activeId !== null) return;
+  if (rtBusy || activeId !== null || fixBusy()) return;
   rtBusy = true;
   const btn = $('rtBtn');
   btn.textContent = 'Quiet please…'; btn.className = 'hbtn';
@@ -1102,7 +1384,8 @@ function rtBadge() {
 
 /* ---------------- edit / diff / takes ---------------- */
 function openEdit(id) {
-  if (activeId !== null || cdTimer) return;
+  if (activeId !== null || cdTimer || fixBusy()) return;
+  closeFix();
   const s = segs.find(s => s.id === id);
   if (!s) return;
   editingId = id;
@@ -1152,7 +1435,7 @@ async function openTakes(id) {
   $('takesBody').innerHTML = list.map(t =>
     `<div class="takeRow"><span class="lbl">${t.label}</span>
       <audio controls src="/takefile?seg=${id}&n=${t.take}&x=${t.mtime}"></audio>
-      ${t.pickup ? '<span class="chip dim" title="The raw re-read from a flub; it is already joined into the take that followed">end of card only</span>'
+      ${t.pickup ? '<span class="chip dim" title="The raw re-read from a flub or a sentence fix; it is already joined into the take that followed">part of the card</span>'
         : t.take !== 0 ? `<button class="ghost" data-promote="${t.take}">Promote</button>` : '<span class="chip good">primary</span>'}
      </div>`).join('') || '<p>No takes yet.</p>';
   $('takesBody').querySelectorAll('[data-promote]').forEach(b =>
@@ -1189,7 +1472,7 @@ function audioPlaying() {
 let driftDirty = false;   // fetched fresh state during playback; render when it ends
 const segsKey = list => JSON.stringify(list.map(s =>
   [s.id, s.recorded, s.takes, s.edited, s.text, s.qc && s.qc.warn,
-   s.drift && s.drift.status, s.drift && s.drift.drift, s.approved, (s.needs || []).join('|')]));
+   s.drift && s.drift.status, s.drift && s.drift.drift, s.approved, (s.needs || []).join('|'), s.flags]));
 setInterval(async () => {
   if (document.hidden || activeId !== null || savingId !== null) return;
   if (driftDirty && !audioPlaying()) {
@@ -1219,6 +1502,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (cut) { cutKey(e); return; }
+  if (fix && fixKey(e)) return;
   if (e.key === 'Tab') { e.preventDefault(); setView(view === 'focus' ? 'list' : 'focus'); return; }
   if (e.key === 'Escape') {
     if (contAudio) { contAudio.pause(); contAudio = null; return; }
@@ -1276,6 +1560,8 @@ $('diffClose').addEventListener('click', () => $('diffWrap').classList.remove('o
 $('takesClose').addEventListener('click', () => $('takesWrap').classList.remove('on'));
 
 async function finishSession() {
+  if (fixBusy()) return;
+  closeFix();
   closeCut();
   const j = await fetch('/done', { method: 'POST' }).then(r => r.json()).catch(() => ({}));
   setView('list');

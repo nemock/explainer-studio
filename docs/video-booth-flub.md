@@ -1,6 +1,8 @@
-# Flub in the video booth
+# Flub and sentence fixes in the video booth
 
-Fix one line without redoing the card. Same idea and keys as the audiobook booth
+Fix one line without redoing the card: **F** cuts back to a pause and you read on to the end;
+a click on a word picks one sentence in the middle and leaves the rest alone
+([below](#one-sentence-and-yellow-words-2026-12-30)). Same idea and keys as the audiobook booth
 ([audiobook-booth.md](audiobook-booth.md)), for the per-card booth (`recorder.py`,
 `assets/recorder.html`). Operator request, 2026-12-10; the held view and the highlight,
 2026-12-11.
@@ -53,13 +55,60 @@ The transcript only counts what was said before the cut. A cut after a sentence 
 word missing highlights that sentence as read, because the kept audio has it: pick an earlier
 cut.
 
+## One sentence, and yellow words (2026-12-30)
+
+Same as the audiobook booth's (operator request), in Focus Mode on a recorded card.
+
+- **Yellow words** are ones the transcript of this take heard differently. The booth already
+  transcribes every take for the drift check, so nobody has to mark them. The card, the list
+  and the top line show "1 to check". Click the chip or the word: it plays from 3 s before to
+  1.5 s after. **✓ Sounds fine** clears it for this take. Approve take clears the whole card.
+- **Click any other word** to pick its sentence; Shift-click takes in the next one too.
+- **Space** plays it. **R** plays a 2.5 s pre-roll and records just that sentence (a card's
+  first sentence has nothing before it, so it gets the 3-2-1 instead).
+
+| While the sentence records | Does |
+| --- | --- |
+| R, Space or Enter | stop; the new reading goes where the old one was |
+| F | start the sentence again (this attempt is not kept) |
+| Esc | cancel; the old sentence stays |
+
+Then Space plays it in place, R tries again, U brings back the old one, Esc is done. ← → Enter
+Tab F C T E close the bar and do what they always do.
+
+**What turns yellow** (`wordcheck.py`): card words the transcript replaced or dropped, minus
+what it gets wrong on clean takes: numbers, contractions, homophones, spellings of names, and
+small words swapped or dropped ("and", "the"). On the 3,698 transcribed cards on this Mac that
+is about one card in six. The drift chip still shows every difference.
+
+**The length can change, and that is safe.** Cards are joined end to end and `align` rebuilds
+the slide times and captions from the audio, as after any re-record. Rendering without `align`
+is refused (`media/timelineguard.py`): the changed take no longer matches the timeline's stamp.
+
+**How the splice works** (`flub.locate`, `flub.splice`): the audiobook booth's matcher
+(`audiobook/align.locate_span`) finds the sentence from whisper's word times, and the cuts go
+in the middle of the pauses on each side (words run together: the quietest moment between
+them). The new reading is trimmed to its voice plus the half-pauses the old one had, with
+8 ms fades; the rest is copied sample for sample. The stop key's thunk is cut off. A reading
+with no voice in it changes nothing. If the card text was edited after the take, the joined
+take keeps the older text stamp, as with a flub: tick Approve take if it now says the card.
+
+Checked on 14 real cards (60 sentences): every sentence was found and every cut fell in quiet.
+
+Endpoints: `/segments` has `flags` per card; `GET /locate?seg=N&w0=&w1=[&m0=&m1=]`; `POST
+/save?seg=N&cut=&end=&lead=&tail=&w0=&w1=` (answers with `take`, where the new reading is, and
+`prev`, the archived take that Undo promotes); `POST /wordok {seg,w0,w1,text}`. Cleared words are
+in `work/word_checks.json`, keyed to the take. Replacing a sentence keeps the ones outside it.
+
+Test: `tools/test_booth_card_sentence.py`.
+
 ## What lands on disk
 
 - `voiceover/seg_NNN.wav`: one joined take, 48 kHz 16-bit mono, with its `.meta.json` stamp.
   Audio QC and the drift check run on this file.
 - `seg_NNN.takeN.wav`: the whole take from before the cut. T lists it; Promote brings it back.
 - `seg_NNN.takeN.wav`, stamped `booth-pickup`: the raw pickup. T lists it as "pickup N", to
-  listen to only, because it holds just the end of the card. Both files count as takes, so one
+  listen to only, because it holds just part of the card (the end after a flub, one sentence after a sentence fix). Both files count as takes, so one
   flub takes a card from 1 take to 3.
 
 If the pickup has no voice in it or cannot be read, nothing is joined and the card keeps the
