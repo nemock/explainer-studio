@@ -665,6 +665,29 @@ def cmd_book(args):
             booth.detach(args.book_dir, open_browser=not args.no_open)
         else:
             booth.run(args.book_dir, open_browser=not args.no_open)
+    elif args.action in ("flag", "flags", "unflag"):
+        from .audiobook import flags
+        b = Book(args.book_dir)
+        if args.action == "flag":
+            if not args.section:
+                raise SystemExit("book flag needs --section")
+            try:
+                f = flags.add(b, args.section, text=args.text, at=args.at, heard=args.heard,
+                              note=args.note, by=args.by)
+            except ValueError as e:
+                raise SystemExit(f"not flagged: {e}")
+            print(json.dumps(f, indent=2, ensure_ascii=False))
+        elif args.action == "unflag":
+            if not (args.section and args.flag):
+                raise SystemExit("book unflag needs --section and --flag")
+            print("cleared" if flags.clear(b, args.section, args.flag) else "no open flag with that id")
+        else:
+            for s in ([args.section] if args.section else [x["id"] for x in b.sections()]):
+                for f in flags.resolve(b, s, include_closed=args.all):
+                    where = "not in the recording" if f["t0"] is None else f"{int(f['t0'] // 60)}:{f['t0'] % 60:04.1f}"
+                    print(f"{f['id']:<12} {f.get('status', 'open'):<6} {f['passage']:<10} {where:<22} "
+                          f"{f['text']!r}" + (f"  heard {f['heard']!r}" if f.get("heard") else "")
+                          + (f"  ({f['note']})" if f.get("note") else ""))
     elif args.action == "status":
         b = Book(args.book_dir)
         for s in booth.summary(b):
@@ -1070,11 +1093,19 @@ def main(argv=None):
 
     bk = sub.add_parser("book", help="audiobook booth: init a book project, record chapters with "
                                      "punch-and-roll, show status (docs/audiobook-booth.md)")
-    bk.add_argument("action", choices=["init", "record", "status"])
+    bk.add_argument("action", choices=["init", "record", "status", "flag", "flags", "unflag"])
     bk.add_argument("book_dir")
     bk.add_argument("--script", help="init: the audiobook script JSON (sections -> passages)")
     bk.add_argument("--detach", action="store_true", help="record: run detached under caffeinate")
     bk.add_argument("--no-open", action="store_true", help="record: don't open the browser")
+    bk.add_argument("--section", help="flag/flags/unflag: section id, e.g. INTRO")
+    bk.add_argument("--text", help="flag: the script words to mark for a listen")
+    bk.add_argument("--at", help="flag: time in the section's recording, m:ss or seconds")
+    bk.add_argument("--heard", help="flag: what the transcript heard instead")
+    bk.add_argument("--note", help="flag: why it is worth a listen")
+    bk.add_argument("--by", help="flag: who flagged it")
+    bk.add_argument("--flag", help="unflag: the flag id, e.g. INTRO-f1")
+    bk.add_argument("--all", action="store_true", help="flags: include cleared flags")
     bk.set_defaults(func=cmd_book)
 
     ad = sub.add_parser("adlib", help="FALLBACK drift check: the booth now ASR-checks takes live and writes "

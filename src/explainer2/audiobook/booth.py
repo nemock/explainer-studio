@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .. import boothinfo
+from . import flags as flagmod
 from .project import SR, STATES, Book, text_hash, wav_bytes
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -34,7 +35,8 @@ def summary(book):
                     "dur": book.duration(s["id"]) if (book.root / "chapters" / s["id"]).exists() else 0,
                     "stale": stale,
                     "at_last": bool(s["passages"]) and st.get("passage") == s["passages"][-1]["id"],
-                    "quality": ((st.get("qc") or {}).get("section") or {}).get("level")})
+                    "quality": ((st.get("qc") or {}).get("section") or {}).get("level"),
+                    "flags": flagmod.open_count(book, s["id"])})
     return out
 
 
@@ -119,6 +121,16 @@ def run(root, open_browser=True):
                         return self._send(200, aligner.result(sid))
                 if p == "/api/pauses":
                     return self._send(200, {"candidates": book.pauses(sid, float(self._q("t")))})
+                if p == "/api/flags":           # read from disk each time: a review can add them live
+                    with lock:
+                        book.reload()
+                        r = aligner.result(sid)
+                        return self._send(200, {"flags": flagmod.resolve(book, sid, r["words"], r["starts"]),
+                                                "pending": r["pending"]})
+                if p == "/api/locate":          # where script words are in the recording, and the cuts to replace them
+                    with lock:
+                        return self._send(200, aligner.locate(sid, int(self._q("p")), int(self._q("w0")),
+                                                              int(self._q("w1"))))
                 if p == "/api/readto":
                     ts = [float(x) for x in (self._q("t") or "").split(",") if x]
                     with lock:
@@ -143,12 +155,27 @@ def run(root, open_browser=True):
                         d = book.append(sid, self._q("seg"), self._body())
                         return self._send(200, {"seg_dur": round(d, 3)})
                     if p == "/api/seg/stop":
-                        dur = book.stop(sid, self._q("seg"))
-                        aligner.open.discard((sid, self._q("seg")))
-                        aligner.want(sid, [self._q("seg")], first=True)
-                        q = book.qc(sid)
+                        seg = self._q("seg")
+                        dur = book.stop(sid, seg)
+                        aligner.open.discard((sid, seg))
+                        aligner.want(sid, [seg], first=True)
+                        q = book.qc(sid, seg)
                         book.set_state(sid, qc=q)
-                        return self._send(200, {"dur": dur, "qc": q})
+                        take = next(({"start": e["start"], "len": e["len"]} for e in book.entries(sid)
+                                     if e["seg"] == seg), None)
+                        return self._send(200, {"dur": dur, "qc": q, "take": take})
+                    if p == "/api/replace":
+                        b = self._json()
+                        if b.get("cancel"):
+                            book.cancel_replace(sid)
+                        else:
+                            book.begin_replace(sid, float(b["a"]), float(b["b"]), float(b["lead"]), float(b["tail"]))
+                        return self._send(200, {"ok": True})
+                    if p == "/api/flags":
+                        b = self._json()
+                        if b.get("op") == "clear":
+                            return self._send(200, {"ok": flagmod.clear(book, sid, b["fid"], b.get("how", "ok"))})
+                        return self._send(400, {"error": "op must be clear"})
                     if p == "/api/punch":
                         b = self._json()
                         return self._send(200, {"dur": book.punch(sid, float(b["t"]), float(b["len"]))})

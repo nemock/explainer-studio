@@ -158,6 +158,7 @@ def main():
 
         def settle(pg, want):
             pg.wait_for_function(f"({opened} || null) === {json.dumps(want)}", timeout=6000)
+            pg.evaluate("micJob.then(() => {})")      # the warning clears just after the mic opens
 
         def shot(pg, name):
             if SHOTS:

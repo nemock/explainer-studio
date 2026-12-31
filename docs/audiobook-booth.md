@@ -28,7 +28,7 @@ Same keys as the video booth (2026-12-04 keymap, 2026-12-13 flub):
 | Space (cut mode) | hear the 4 s before the cut again |
 | R (cut mode) | punch: cut there, play 2.5 s of pre-roll, record from the cut |
 | U / Shift+U | undo / redo the last cut or take (nothing is ever deleted) |
-| ↑ / ↓ | move your place marker between passages |
+| ↑ / ↓ | move your place marker a paragraph at a time; works during a take and never stops it |
 | Esc | leave cut mode (also cancels the pre-roll) |
 
 ### Flub, as in the video booth
@@ -48,6 +48,39 @@ Same keys as the video booth (2026-12-04 keymap, 2026-12-13 flub):
 - `GET /api/readto?id=SID&t=T1,T2` gives, for each cut time, the passage index `p` and
   how many of its words were read before it, `w`; `words` is `transcript`, `pending`
   or `deferred`.
+
+### Words to listen to, and fixing one sentence (2026-12-30)
+
+- **Yellow words** are review flags: someone listening to the takes (usually another
+  Claude session) marked them as worth a listen. The home screen counts them per section
+  ("● 1 to check") and the section's subtitle has a "1 to check" link that jumps to the
+  next one. Click a yellow word: it plays from 3 s before to 1.5 s after. **✓ Sounds fine**
+  clears it. The booth reads the flags from disk, so new ones show without a restart.
+- **Click any recorded word** to pick its sentence (Shift-click a word in the next sentence
+  to take that in too). Space plays it; R pre-rolls 2.5 s and records just that sentence.
+  The new take goes where the old sentence was and **everything after it stays**. The cuts
+  sit in the pauses either side and keep their lengths, as a punch does. R or Space stops;
+  F during the take starts the sentence again; afterwards Space plays it in place, R tries
+  again, U puts the old sentence back (no question asked: it removes no reading). Nothing
+  said = nothing changes. A click on a passage outside its words still picks the chunk.
+- Flags live in `chapters/<ID>/flags.json`, anchored to the script (passage id, first word
+  index, word count) and placed in the recording from the transcript each time, so they
+  follow punches and replacements. Each also keeps its take and the time inside it, used
+  when the transcript can't place the words. Add, list and clear them from a shell:
+
+  ```
+  explainer2 book flag BOOK --section INTRO --at 2:22 --text "been less frustrated" \
+      --heard "been lost frustrated" --note "one transcript heard lost" --by review
+  explainer2 book flags BOOK [--section INTRO] [--all]
+  explainer2 book unflag BOOK --section INTRO --flag INTRO-f1
+  ```
+
+  `--text` alone finds the words in the script (case and punctuation ignored); `--at` picks
+  between repeats, or alone flags the word heard at that time.
+- Endpoints: `GET /api/flags?id=SID`, `POST /api/flags?id=SID {"op":"clear","fid"}`,
+  `GET /api/locate?id=SID&p=&w0=&w1=` (where script words are, plus the cut points
+  `a`, `b`, `lead`, `tail`), `POST /api/replace?id=SID {a,b,lead,tail}` or `{"cancel":true}`
+  (the next take replaces a..b; ignored after 2 minutes).
 
 ## How it works
 
@@ -69,7 +102,8 @@ Same keys as the video booth (2026-12-04 keymap, 2026-12-13 flub):
 - **Section recorded** stamps `state.json` with a hash of the section's text, so the home
   screen flags a section whose script changed after it was read.
 
-Test: `PYTHONPATH=src ~/myenv/bin/python3.12 tools/test_audiobook_punch.py`.
+Tests: `PYTHONPATH=src ~/myenv/bin/python3.12 tools/test_audiobook_punch.py` and
+`tools/test_booth_sentence_fix.py` (flags and sentence replacement).
 
 ## Still to build (phases 2 to 4)
 
