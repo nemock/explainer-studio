@@ -77,6 +77,80 @@ def read_positions(passages, words, starts, ts):
     return out
 
 
+def heard_timed(words):
+    """whisper's [[word, start, end], ...] -> [(normalized piece, start, end), ...], joining
+    pieces like ",000" to the word before, as flub.heard_words does."""
+    from ..flub import _norm
+    joined = []
+    for w, a, b in words:
+        if joined and w and not w[0].isspace() and not w[0].isalnum():
+            joined[-1] = [joined[-1][0] + w, joined[-1][1], b]
+        else:
+            joined.append([w, a, b])
+    return [(x, a, b) for w, a, b in joined for x in _norm(w)]
+
+
+def script_tokens(passages, lo, hi):
+    """[(normalized piece, passage index, token index)] for passages lo..hi-1. Token
+    indices count whitespace tokens of the passage text, as the booth page numbers them."""
+    from ..flub import _norm
+    return [(x, pi, ti) for pi in range(lo, hi)
+            for ti, m in enumerate(re.finditer(r"\S+", passages[pi]["text"])) for x in _norm(m.group())]
+
+
+def locate_span(passages, words, starts, p, w0, w1, end=None):
+    """Where script tokens w0..w1 of passage p are in the recording, from the transcript.
+    Returns {"t0", "t1", "prev_end", "next_start"} in timeline seconds, or None.
+
+    Words whisper heard wrongly (a flagged word usually is one) still locate: the span is
+    held by the nearest matched words on either side, up to 4 words away. Matches of a
+    single word don't count, so a common word can't pull the span somewhere else."""
+    if not (0 <= p < len(passages)):
+        return None
+    lo, hi = max(0, p - 1), min(len(passages), p + 2)
+    script = script_tokens(passages, lo, hi)
+    ta = starts.get(passages[lo]["id"])
+    tb = starts.get(passages[hi]["id"]) if hi < len(passages) else None
+    heard = [h for h in heard_timed(words)
+             if (ta is None or h[2] >= ta - 5) and (tb is None or h[1] <= tb + 5)]
+    if not heard or not script:
+        return None
+    sm = difflib.SequenceMatcher(None, [s[0] for s in script], [h[0] for h in heard], autojunk=False)
+    m = {}
+    for blk in sm.get_matching_blocks():
+        if blk.size >= 2:
+            for k in range(blk.size):
+                m[blk.a + k] = blk.b + k
+    tgt = [i for i, s in enumerate(script) if s[1] == p and w0 <= s[2] <= w1]
+    if not tgt:
+        return None
+    first, last = tgt[0], tgt[-1]
+    if first in m:
+        hs, t0 = m[first], heard[m[first]][1]
+    else:
+        k = next((k for k in range(first - 1, first - 5, -1) if k in m), None)
+        if k is None:
+            return None
+        hs, t0 = m[k] + 1, heard[m[k]][2]           # just after the last word heard right
+    if last in m:
+        he, t1 = m[last], heard[m[last]][2]
+    else:
+        k = next((k for k in range(last + 1, last + 5) if k in m), None)
+        if k is None:
+            if last == len(script) - 1 or not any(k in m for k in range(last + 1, len(script))):
+                he = len(heard) - 1 if hs <= len(heard) - 1 else hs
+                t1 = heard[he][2] if he < len(heard) else (end or t0)
+            else:
+                return None
+        else:
+            he, t1 = m[k] - 1, heard[m[k]][1]       # just before the next word heard right
+    if t1 <= t0:
+        return None
+    return {"t0": round(t0, 3), "t1": round(t1, 3),
+            "prev_end": round(heard[hs - 1][2], 3) if hs - 1 >= 0 else None,
+            "next_start": round(heard[he + 1][1], 3) if 0 <= he + 1 < len(heard) else None}
+
+
 def norm(w):
     return re.sub(r"[^a-z0-9]", "", w.lower().replace("’", "'"))
 
@@ -205,6 +279,17 @@ class Aligner:
             self.want(sid, missing)
         starts = passage_starts(self.book.section(sid)["passages"], words)
         return {"starts": starts, "words": words, "pending": self.pending(sid), "deferred": self.deferred}
+
+    def locate(self, sid, p, w0, w1):
+        """Script words w0..w1 of passage p in the recording, plus the cuts that replace
+        them: {"status": "ok"|"pending"|"notfound", t0, t1, a, b, lead, tail}."""
+        r = self.result(sid)
+        dur = self.book.duration(sid)
+        loc = locate_span(self.book.section(sid)["passages"], r["words"], r["starts"], p, w0, w1, dur)
+        if not loc or loc["t0"] >= dur:
+            return {"status": "pending" if r["pending"] else "notfound"}
+        return {"status": "ok", **loc, **self.book.replace_cuts(sid, loc["t0"], loc["t1"],
+                                                              loc["prev_end"], loc["next_start"])}
 
     def readto(self, sid, ts):
         """Read positions for cut times ts, and whether they can be trusted yet."""

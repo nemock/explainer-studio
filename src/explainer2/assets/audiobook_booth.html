@@ -156,6 +156,15 @@
   #chunk .tip { font-size:12.5px; color:#9AA6B4; }
   #chunk button { min-height:36px; padding:0 12px; font-size:13px; }
   #chunk .x { margin-left:auto; }
+  /* review flags (yellow: listen to this) and a picked sentence (blue) */
+  .passage .w.flag { background:#4A3608; color:#FFD36B; border-radius:4px; box-shadow:0 0 0 3px #4A3608; cursor:pointer; }
+  .passage .w.sel { background:#0E2C3E; border-radius:3px; box-shadow:0 0 0 3px #0E2C3E; }
+  .passage .w.flag.sel { background:#5A420A; box-shadow:0 0 0 3px #5A420A; }
+  .passage.hasflag { opacity:.62; } .passage.hasflag.cur { opacity:1; }
+  #chunk.flag { background:#21190B; border-color:#7A5A1E; color:#FFE2B0; }
+  #chunk .q b.fw { color:#FFD36B; font-weight:600; }
+  #flagChip { margin-left:8px; color:#FFD36B; cursor:pointer; text-decoration:underline dotted; }
+  .chk { color:#FFD36B; font-size:12px; font-weight:600; white-space:nowrap; }
   #help { color:#7D8996; font-size:12px; margin-top:10px; text-align:center; }
 </style>
 </head>
@@ -191,7 +200,7 @@
     <div style="margin-top:10px"><span id="rtOut" class="rtline"></span></div>
   </div>
   <div class="card" style="padding:6px 8px">
-    <table><thead><tr><th>Section</th><th>Title</th><th>Words</th><th>Est.</th><th>Recorded</th><th>Audio</th><th>State</th></tr></thead><tbody id="secs"></tbody></table>
+    <table><thead><tr><th>Section</th><th>Title</th><th>Words</th><th>Est.</th><th>Recorded</th><th>Audio</th><th>Check</th><th>State</th></tr></thead><tbody id="secs"></tbody></table>
   </div>
   <button id="finishSession" class="danger">Finish session · close the booth</button>
 </main>
@@ -243,6 +252,7 @@ let aln = { starts:{}, words:[], pending:0 }, headT = null, alnTimer = null, chu
 let viewEnd = null, playTok = 0, playAt = null, srcs = [], waveBusy = false, curBar = null, markRects = [], wheelT = null;
 let ov = { dur:-1, peaks:[] };
 let readMap = new Map(), readStatus = 'none', readTimer = null, pickup = null, pkTick = null;   // flub: where you are in the script   // overview peaks, refetched after every edit
+let flags = [], sel = null, replacing = null, lastRep = null;   // review flags, a picked sentence, a sentence being re-recorded
 let base = { t0:0, t1:0, peaks:[] }, livePk = [];   // waveform: server peaks + live peaks while recording
 
 const fmt = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
@@ -454,9 +464,12 @@ async function stopRec() {
   setMode('saving');
   flush(); await chain;
   const r = await api(`/api/seg/stop?id=${sec.id}&seg=${seg}`, { method:'POST' });
-  seg = null; tlDur = r.dur; livePk = []; showDur(); setMode('idle'); showReport(r.qc); markResume(); $('redoBtn').disabled = true;
+  const rp = replacing; replacing = null;
+  seg = null; tlDur = r.dur; livePk = []; showDur(); setMode('idle'); showReport(r.qc); $('redoBtn').disabled = true;
+  if (rp) { clearInterval(pkTick); pkTick = null; } else markResume();   // a fix in the middle doesn't move "resume here"
   if (pickup) { endPickup(); hideChunk(); }
   await loadWave(); loadAlign();
+  if (rp) replaced(rp, r.take);
 }
 
 /* ================= flub: pick a cut, pre-roll, punch in ================= */
@@ -527,13 +540,14 @@ function cutHint(playIt = true) {
     <span class="tip"><kbd>R</kbd> plays 2.5 s, then records by itself · <kbd>←</kbd> <kbd>→</kbd> earlier / later cut · <kbd>Space</kbd> hear it again · <kbd>Esc</kbd> cancel</span>`;
   if (playIt) play(Math.max(0, c.t - 4), c.t).catch(() => {});
 }
-function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; curBar = null; setPlayLbl(); }
+function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; curBar = null; sel = null; paintSel(); setPlayLbl(); }
 
 /* ================= chunks: where each passage starts in the recording ================= */
 async function loadAlign() {
   if (!sec) return;
   clearTimeout(alnTimer);
   try { aln = await api(`/api/align?id=${sec.id}`); } catch (e) { return; }
+  loadFlags();
   if (chunkI != null) showChunk(chunkI);
   else if (curBar === 'cursor' && headT != null) showCursor(headT, true);
   else { drawWave(); drawOverview(); }
@@ -542,7 +556,7 @@ async function loadAlign() {
 function showChunk(i) {
   if (mode !== 'idle') return;
   const p = sec.passages[i], t = aln.starts[p.id], box = $('chunk');
-  chunkI = i; curBar = 'chunk'; box.className = '';
+  chunkI = i; curBar = 'chunk'; box.className = ''; sel = null; paintSel();
   if (t == null || t >= tlDur) {
     headT = null;
     box.innerHTML = (aln.pending
@@ -576,6 +590,196 @@ async function recordFrom(i) {
   cands = [c]; ci = 0;
   await punchIn();
 }
+/* ================= sentences and review flags ================= */
+// A click on a word picks its sentence (Shift-click takes in more). A yellow word is a
+// review flag: a click plays that spot with a lead-in. Either can be re-recorded on its own:
+// the new take goes where the old sentence was and everything after it stays.
+function sentenceAt(p, i) {
+  const ws = [...document.querySelectorAll('.passage')[p].querySelectorAll('.w')];
+  const k = ws.findIndex(w => +w.dataset.i === i);
+  if (k < 0) return null;
+  const end = w => /[.!?…]["'”’)\]]*$/.test(w.textContent), blk = w => w.closest('p,li,blockquote');
+  let a = k, b = k;
+  while (a > 0 && !end(ws[a - 1]) && blk(ws[a - 1]) === blk(ws[k])) a--;
+  while (b < ws.length - 1 && !end(ws[b]) && blk(ws[b + 1]) === blk(ws[k])) b++;
+  return { w0: +ws[a].dataset.i, w1: +ws[b].dataset.i };
+}
+function selWords(s) { return [...document.querySelectorAll('.passage')[s.p].querySelectorAll('.w')].filter(w => +w.dataset.i >= s.w0 && +w.dataset.i <= s.w1); }
+function selHtml(s) {
+  const f = s.flag;
+  return '“' + selWords(s).map(w => f && +w.dataset.i >= f.w0 && +w.dataset.i <= f.w1 ? `<b class="fw">${esc(w.textContent)}</b>` : esc(w.textContent)).join(' ') + '”';
+}
+function paintSel() {
+  document.querySelectorAll('.w.sel').forEach(w => w.classList.remove('sel'));
+  if (!sel) return;
+  const ws = selWords(sel);
+  ws.forEach(w => w.classList.add('sel'));
+  if (ws.length) {          // keep the sentence above the dock; if it is already in view, the page holds still
+    const r = ws[0].getBoundingClientRect(), r2 = ws[ws.length - 1].getBoundingClientRect(), bottom = $('dock').getBoundingClientRect().top;
+    if (r.top < 160 || r2.bottom > bottom - 20) window.scrollBy({ top: r.top - window.innerHeight * 0.28, behavior:'smooth' });
+  }
+}
+async function loadFlags() {
+  if (!sec) return;
+  const id = sec.id;
+  let r; try { r = await api(`/api/flags?id=${id}`); } catch (e) { return; }
+  if (!sec || sec.id !== id) return;
+  flags = r.flags || [];
+  document.querySelectorAll('.w.flag').forEach(w => { w.classList.remove('flag'); delete w.dataset.flag; });
+  document.querySelectorAll('.passage.hasflag').forEach(el => el.classList.remove('hasflag'));
+  const ps = document.querySelectorAll('.passage');
+  flags.forEach(f => {
+    if (f.p == null || !ps[f.p]) return;
+    ps[f.p].classList.add('hasflag');
+    ps[f.p].querySelectorAll('.w').forEach(w => { const i = +w.dataset.i; if (i >= f.w0 && i <= f.w1) { w.classList.add('flag'); w.dataset.flag = f.id; } });
+  });
+  if (sel && sel.flag) { const f = flags.find(x => x.id === sel.flag.id); if (f) sel.flag = f; }
+  subLine(); drawOverview();
+}
+function subLine() {
+  if (!sec) return;
+  const n = flags.filter(f => f.p != null).length;
+  $('sub').innerHTML = `${sec.id} · ${sec.passages.length} passages` + (n ? ` · <span id="flagChip" title="Go to the next yellow word">${n} to check</span>` : '');
+  if (n) $('flagChip').onclick = () => nextFlag();
+}
+function nextFlag() {
+  const fs = flags.filter(f => f.p != null).sort((a, b) => a.p - b.p || a.w0 - b.w0);
+  if (!fs.length || mode !== 'idle') return;
+  const k = sel && sel.flag ? fs.findIndex(f => f.id === sel.flag.id) : -1, f = fs[(k + 1) % fs.length];
+  setPassage(f.p, false);
+  const w = document.querySelector(`.w[data-flag="${f.id}"]`); if (w) w.scrollIntoView({ block:'center', behavior:'smooth' });
+  showFlag(f.id);
+}
+function showFlag(fid) {
+  const f = flags.find(x => x.id === fid);
+  if (!f || f.p == null || mode !== 'idle') return;
+  const a = sentenceAt(f.p, f.w0), b = sentenceAt(f.p, f.w1);
+  stopPlay();
+  sel = { p: f.p, w0: a ? a.w0 : f.w0, w1: b ? b.w1 : f.w1, flag: f, loc: null, status: 'pending' };
+  paintSel(); showSel(); locateSel(true);
+}
+function pickSentence(p, i, extend) {
+  let s = sentenceAt(p, i);
+  if (!s) { showChunk(p); return; }
+  if (extend && sel && sel.p === p) s = { w0: Math.min(sel.w0, s.w0), w1: Math.max(sel.w1, s.w1) };
+  stopPlay();
+  sel = { p, ...s, flag: null, loc: null, status: 'pending' };
+  paintSel(); showSel(); locateSel(false);
+}
+async function locateSel(playIt, tries = 0) {
+  const s = sel;
+  if (!s || !sec) return;
+  let r; try { r = await api(`/api/locate?id=${sec.id}&p=${s.p}&w0=${s.w0}&w1=${s.w1}`); } catch (e) { r = { status:'notfound' }; }
+  if (sel !== s) return;
+  s.status = r.status; s.loc = r.status === 'ok' ? r : null;
+  if (mode !== 'idle') return;
+  showSel(playIt);
+  if (r.status === 'pending' && tries < 30) setTimeout(() => sel === s && locateSel(playIt, tries + 1), 3000);
+}
+function showSel(playIt) {
+  const s = sel, f = s.flag, box = $('chunk');
+  curBar = f ? 'flag' : 'sentence'; chunkI = null; headT = null; setPlayLbl();
+  box.className = f ? 'flag' : '';
+  const head = f ? `<span><b>Listen to this</b>${f.note ? ` · ${esc(f.note)}` : ''}${f.heard ? ` · the transcript heard “${esc(f.heard)}”` : ''}</span>`
+                 : `<span>Sentence${s.loc ? ` at <b>${fmt1(s.loc.t0)}</b>` : ''} in <b>${sec.passages[s.p].id}</b></span>`;
+  let body;
+  if (s.loc) body = `<span class="q">${selHtml(s)}</span>
+      <button id="sPlay">▶ Listen <kbd>Space</kbd></button>
+      <button id="sRec" class="primary">● Re-record this sentence <kbd>R</kbd></button>
+      ${f ? '<button id="fOk" class="good">✓ Sounds fine</button>' : ''}
+      <span class="tip">${f ? '' : '<b>Shift</b>-click a word to take in the next sentence too. '}Re-recording keeps everything after it. Undo (U) puts the old one back.</span>`;
+  else body = `<span class="q">${selHtml(s)}</span><span class="find">${s.status === 'pending' ? 'Finding it in the recording…'
+      : f ? 'These words aren\'t in the recording now.' : 'This sentence isn\'t in the recording yet.'}</span>${f ? '<button id="fOk">✓ Clear it</button>' : ''}`;
+  box.innerHTML = head + body + '<button class="x" id="cX">Close</button>';
+  if ($('sPlay')) { $('sPlay').onclick = () => playSel(); $('sRec').onclick = () => replaceSel(); }
+  if ($('fOk')) $('fOk').onclick = () => clearFlag(f.id);
+  $('cX').onclick = () => { stopPlay(); hideChunk(); drawWave(); drawOverview(); };
+  if (s.loc) ensureVisible(f && f.t0 != null ? f.t0 : s.loc.t0);
+  drawWave(); drawOverview();
+  if (playIt && s.loc) playSel();
+}
+// a flag plays 3 s before the word to 1.5 s after; a sentence plays from just before it
+function playSel() {
+  if (player || playAt) { stopPlay(); drawWave(); return; }
+  const s = sel; if (!s || !s.loc) return;
+  const f = s.flag && s.flag.t0 != null ? s.flag : null;
+  const t0 = f ? Math.max(0, f.t0 - 3) : Math.max(0, s.loc.a - 1.2), t1 = f ? Math.min(tlDur, f.t1 + 1.5) : Math.min(tlDur, s.loc.b + 0.8);
+  play(t0, t1).catch(() => {});
+}
+async function clearFlag(fid) {
+  await api(`/api/flags?id=${sec.id}`, { method:'POST', body: JSON.stringify({ op:'clear', fid }) });
+  if (sel && sel.flag && sel.flag.id === fid) sel.flag = null;
+  await loadFlags();
+  if (sel && mode === 'idle' && curBar === 'flag') showSel(); else if (sel && mode === 'idle' && curBar === 'replaced') hideChunk();
+  say('Cleared. That spot is no longer marked.');
+}
+async function replaceSel() {
+  const s = sel;
+  if (!s || !s.loc || mode !== 'idle') return;
+  stopPlay();
+  const L = s.loc;
+  await api(`/api/replace?id=${sec.id}`, { method:'POST', body: JSON.stringify({ a:L.a, b:L.b, lead:L.lead, tail:L.tail }) });
+  replacing = { sel: s, a: L.a, b: L.b, html: selHtml(s) };
+  setMode('preroll'); showReplacing(); await ensureVisible(L.a); drawWave();
+  say('Pre-roll… then read the sentence.');
+  await play(Math.max(0, L.a - 2.5), L.a, async () => {
+    if (mode !== 'preroll' || !replacing) return;
+    await startRec(); say('Recording the sentence. R or Space stops.'); loadWave();
+    showReplacing(); pkTick = setInterval(() => { const k = $('pkClock'); if (k) k.textContent = fmt1(liveSecs); }, 200);
+  });
+}
+function showReplacing() {
+  const box = $('chunk'); box.className = 'rec';
+  box.innerHTML = `<span class="dot"></span><span>${mode === 'recording' ? `Recording <b id="pkClock">${fmt1(liveSecs)}</b>` : 'Pre-roll… then read'}</span>
+    <span class="q">${replacing.html}</span>
+    <span class="tip">${mode === 'recording' ? '<kbd>R</kbd> or <kbd>Space</kbd> stop · <kbd>F</kbd> start the sentence again' : '<kbd>Esc</kbd> cancel'}</span>`;
+}
+async function cancelReplace() {
+  if (!replacing) return;
+  replacing = null;
+  try { await api(`/api/replace?id=${sec.id}`, { method:'POST', body: JSON.stringify({ cancel:true }) }); } catch (e) {}
+}
+// F during a sentence take: put the old sentence back and start the sentence again
+async function retakeSentence() {
+  const rp = replacing;
+  setMode('saving'); flush(); await chain;
+  const r = await api(`/api/seg/stop?id=${sec.id}&seg=${seg}`, { method:'POST' });
+  seg = null; livePk = []; replacing = null; clearInterval(pkTick); pkTick = null;
+  const u = r.take ? await api(`/api/undo?id=${sec.id}`, { method:'POST' }) : r;   // no take: the old one is back already
+  tlDur = u.dur; showDur(); setMode('idle'); await loadWave();
+  sel = rp.sel; paintSel();
+  await replaceSel();
+}
+// R after a replacement: put the old sentence back and record it again
+async function tryAgain() {
+  if (!lastRep || mode !== 'idle') return;
+  const rp = lastRep.rp; stopPlay(); lastRep = null;
+  const u = await api(`/api/undo?id=${sec.id}`, { method:'POST' });
+  tlDur = u.dur; showDur(); await loadWave();
+  sel = rp.sel; paintSel();
+  await replaceSel();
+}
+function replaced(rp, take) {
+  loadFlags();
+  if (!take) { hideChunk(); say('Nothing was said, so the old sentence is still there.'); return; }
+  sel = rp.sel; paintSel();
+  lastRep = { rp, t0: Math.max(0, take.start - 2.5), t1: Math.min(tlDur, take.start + take.len + 1.5) };
+  curBar = 'replaced'; chunkI = null; headT = null; setPlayLbl();
+  const f = rp.sel.flag, box = $('chunk'); box.className = '';
+  box.innerHTML = `<span><b>Sentence replaced.</b></span><span class="q">${rp.html}</span>
+    <button id="rpPlay">▶ Hear it in place <kbd>Space</kbd></button>
+    ${f ? '<button id="fOk" class="good">✓ Sounds fine now</button>' : ''}
+    <button id="rpAgain">● Try it again <kbd>R</kbd></button>
+    <span class="tip"><kbd>U</kbd> puts the old one back.</span>
+    <button class="x" id="cX">Close</button>`;
+  $('rpPlay').onclick = () => { if (player) stopPlay(); else play(lastRep.t0, lastRep.t1).catch(() => {}); };
+  $('rpAgain').onclick = () => tryAgain();
+  if ($('fOk')) $('fOk').onclick = () => clearFlag(f.id);
+  $('cX').onclick = () => { stopPlay(); hideChunk(); drawWave(); drawOverview(); };
+  ensureVisible(take.start);
+  say('Sentence replaced. Space plays it with the sentences around it.');
+}
+
 /* ================= cursor: click the waveform, play or record from there ================= */
 function passageAt(t) {
   let k = -1;
@@ -590,7 +794,7 @@ function ensureVisible(t) {
 }
 function showCursor(t, quiet = false) {
   if (mode !== 'idle' || !sec) return;
-  headT = t; chunkI = null; curBar = 'cursor'; setPlayLbl();
+  headT = t; chunkI = null; curBar = 'cursor'; sel = null; paintSel(); setPlayLbl();
   const k = passageAt(t), wb = wordsBefore(t, 8), box = $('chunk'), atEnd = t >= tlDur - 0.3;
   if (!quiet) { ensureVisible(t); if (k >= 0 && k !== curP) setPassage(k, true); }
   box.className = '';
@@ -781,6 +985,7 @@ function setPassage(i, scroll = true) {
 const SPAN = 30;
 // the 30 s the waveform shows: the end of the recording, unless you clicked or scrolled elsewhere
 function winT() {
+  if (mode === 'recording' && replacing) { const t0 = Math.max(0, replacing.a + liveSecs - SPAN * 0.7); return [t0, t0 + SPAN]; }
   if (mode === 'recording' || viewEnd == null) {
     const end = mode === 'recording' ? tlDur + liveSecs : tlDur, t0 = Math.max(0, end - SPAN);
     return [t0, t0 + SPAN];
@@ -797,7 +1002,8 @@ const dbh = p => Math.max(0, (20 * Math.log10(Math.max(p, 1e-6)) + 60) / 60);   
 function drawWave() {
   const cv = $('wave'), g = cv.getContext('2d'), W = cv.width, H = cv.height, mid = H / 2;
   g.clearRect(0, 0, W, H);
-  const end = mode === 'recording' ? tlDur + liveSecs : tlDur;
+  const recAt = mode === 'recording' && replacing ? replacing.a : tlDur;      // where the live take draws
+  const end = mode === 'recording' ? recAt + liveSecs : tlDur;
   const [t0] = winT(), x = t => (t - t0) / SPAN * W;
   // grid
   g.strokeStyle = '#141A21'; g.lineWidth = 2;
@@ -807,17 +1013,21 @@ function drawWave() {
   const bar = (xx, w, p, col) => { const h = dbh(p) * mid * .95; g.fillStyle = col; g.fillRect(xx, mid - h, w, Math.max(2, h * 2)); };
   if (base.peaks.length) {
     const w = (x(base.t1) - x(base.t0)) / base.peaks.length;
-    base.peaks.forEach((p, i) => { const xx = x(base.t0) + i * w; if (xx >= -w) bar(xx, Math.max(1.5, w), p, '#3A8FB0'); });
+    base.peaks.forEach((p, i) => { const xx = x(base.t0) + i * w; if (xx >= -w && !(mode === 'recording' && xx >= x(recAt))) bar(xx, Math.max(1.5, w), p, '#3A8FB0'); });
   }
   if (mode === 'recording' && livePk.length) {
     const bw = 4096 / SR / SPAN * W;
-    livePk.forEach((p, i) => bar(x(tlDur) + i * bw, Math.max(1.5, bw), p, 20 * Math.log10(p + 1e-9) > -3 ? '#FF4D5E' : '#3DDC97'));
+    livePk.forEach((p, i) => bar(x(recAt) + i * bw, Math.max(1.5, bw), p, 20 * Math.log10(p + 1e-9) > -3 ? '#FF4D5E' : '#3DDC97'));
     g.fillStyle = '#FF4D5E'; g.shadowColor = '#FF4D5E'; g.shadowBlur = 12; g.fillRect(x(end) - 2, 0, 4, H); g.shadowBlur = 0;
   }
   if (mode === 'cut' && cands.length) {
     g.fillStyle = '#ef4f5626'; g.fillRect(x(cands[ci].t), 0, W - x(cands[ci].t), H);
     cands.forEach((c, k) => { if (x(c.t) < 0) return; g.fillStyle = k === ci ? '#e6b450' : '#e6b45066'; g.fillRect(x(c.t) - (k === ci ? 4 : 1.5), 0, k === ci ? 8 : 3, H); });
   }
+  // the sentence picked (blue) or being replaced, and the yellow words to listen to
+  const span = replacing && mode === 'preroll' ? replacing : mode === 'idle' && (curBar === 'sentence' || curBar === 'flag') && sel && sel.loc ? sel.loc : null;
+  if (span) { g.fillStyle = '#4CC9F022'; g.fillRect(x(span.a), 0, x(span.b) - x(span.a), H); g.fillStyle = '#4CC9F0AA'; g.fillRect(x(span.a) - 1, 0, 2, H); g.fillRect(x(span.b) - 1, 0, 2, H); }
+  if (mode !== 'recording') flags.forEach(f => { if (f.t0 == null) return; g.fillStyle = '#FFD36B44'; g.fillRect(x(f.t0), 0, Math.max(6, x(f.t1) - x(f.t0)), H); });
   // chunk markers (where each passage starts, from the transcript); click a label to pick that chunk
   markRects = [];
   if (sec) {
@@ -854,6 +1064,7 @@ async function drawOverview(force = false) {
   g.fillStyle = '#4CC9F01F'; g.fillRect(a, 0, b - a, H); g.fillStyle = '#4CC9F0'; g.fillRect(a, 0, 3, H); g.fillRect(b - 3, 0, 3, H);
   g.fillStyle = '#9AA6B4AA';
   sec.passages.forEach(p => { const st = aln.starts[p.id]; if (st != null && st <= tlDur) g.fillRect(st / tlDur * W - 1, 0, 2, H * .45); });
+  flags.forEach(f => { if (f.t0 != null) { g.fillStyle = '#FFD36B'; g.fillRect(f.t0 / tlDur * W - 3, 0, 6, H); } });
   if (headT != null) { const hx = headT / tlDur * W; g.fillStyle = '#4CC9F0'; g.fillRect(hx - 3, 0, 6, H); }
   const pp = playPos(); if (pp != null) { g.fillStyle = '#F7F9FB'; g.fillRect(pp / tlDur * W - 2, 0, 4, H); }
 }
@@ -897,7 +1108,7 @@ function setMode(m) {
   $('recBtn').className = m === 'recording' ? 'recording' : 'primary';
   $('help').innerHTML = m === 'cut'
     ? '<kbd>←</kbd> <kbd>→</kbd> earlier / later pause &nbsp;·&nbsp; <kbd>Space</kbd> hear the 4 s before the cut &nbsp;·&nbsp; <kbd>R</kbd> punch in from there &nbsp;·&nbsp; <kbd>Esc</kbd> cancel'
-    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; <kbd>Space</kbd> play / pause &nbsp;·&nbsp; <kbd>R</kbd> record &nbsp;·&nbsp; <kbd>U</kbd> / <kbd>⇧U</kbd> undo / redo &nbsp;·&nbsp; click the waveform to set a cursor &nbsp;·&nbsp; <kbd>←</kbd> <kbd>→</kbd> jump a pause, with <kbd>Shift</kbd> a chunk &nbsp;·&nbsp; Undo asks before removing more than 5 s';
+    : '<kbd>↑</kbd> <kbd>↓</kbd> next / previous paragraph &nbsp;·&nbsp; <kbd>F</kbd> flub goes back to the last pause, plays a pre-roll, and you read on &nbsp;·&nbsp; <kbd>Space</kbd> play / pause &nbsp;·&nbsp; <kbd>R</kbd> record &nbsp;·&nbsp; <kbd>U</kbd> / <kbd>⇧U</kbd> undo / redo &nbsp;·&nbsp; click the waveform to set a cursor &nbsp;·&nbsp; <kbd>←</kbd> <kbd>→</kbd> jump a pause, with <kbd>Shift</kbd> a chunk &nbsp;·&nbsp; Undo asks before removing more than 5 s &nbsp;·&nbsp; click a word to hear or re-record its sentence; yellow words are worth a listen';
 }
 function showDur() { $('clock').firstChild.nodeValue = fmt(tlDur); }
 
@@ -920,6 +1131,8 @@ document.addEventListener('keydown', async e => {
     if (k === ' ' || lk === 'p') { e.preventDefault();
       if (mode === 'recording') await stopRec();
       else if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t);
+      else if (mode === 'idle' && (curBar === 'sentence' || curBar === 'flag') && sel && sel.loc) playSel();
+      else if (mode === 'idle' && curBar === 'replaced' && lastRep) { if (player) stopPlay(); else play(lastRep.t0, lastRep.t1).catch(() => {}); }
       else if (mode === 'idle') togglePlay(); }
     // R: record. Stops a take in progress; punches in from a chosen flub cut; asks first
     // before recording over anything (cursor or chunk in the middle of the recording).
@@ -927,16 +1140,18 @@ document.addEventListener('keydown', async e => {
       if (mode === 'recording') await stopRec();
       else if (mode === 'cut') await punchIn();
       else if (mode === 'idle') {
-        if (chunkI != null && headT != null) await recordFrom(chunkI);
+        if ((curBar === 'sentence' || curBar === 'flag') && sel && sel.loc) await replaceSel();
+        else if (curBar === 'replaced' && lastRep) await tryAgain();
+        else if (chunkI != null && headT != null) await recordFrom(chunkI);
         else if (curBar === 'cursor' && headT != null) await recordFromCursor();
         else { stopPlay(); await startRec(); }
       } }
-    else if (lk === 'f') { e.preventDefault(); await flub(); }
+    else if (lk === 'f') { e.preventDefault(); if (replacing) { if (mode === 'recording') await retakeSentence(); } else await flub(); }
     else if (mode === 'cut' && k === 'ArrowLeft') { e.preventDefault(); ci = Math.min(cands.length - 1, ci + 1); cutHint(); drawWave(); }
     else if (mode === 'cut' && k === 'ArrowRight') { e.preventDefault(); ci = Math.max(0, ci - 1); cutHint(); drawWave(); }
     else if (k === 'Escape') {
       const wasPlaying = !!(playAt || player); stopPlay();
-      if (mode === 'cut' || mode === 'preroll') { clearTimeout(readTimer); endPickup(); setMode('idle'); say(''); hideChunk(); drawWave(); }
+      if (mode === 'cut' || mode === 'preroll') { clearTimeout(readTimer); endPickup(); await cancelReplace(); setMode('idle'); say(''); hideChunk(); drawWave(); }
       else if (!wasPlaying && (chunkI != null || curBar)) { hideChunk(); drawWave(); drawOverview(); }   // first Esc stops playback, the next clears the cursor
       else { drawWave(); drawOverview(); } }
     else if (lk === 'u' && mode === 'idle') { await (e.shiftKey ? doRedo() : doUndo()); }
@@ -981,7 +1196,7 @@ function askModal(title, body, go) {
 function closeModal(v) { $('modal').classList.add('hidden'); if (modalDone) { modalDone(v); modalDone = null; } }
 $('mKeep').onclick = () => closeModal(false);
 $('mGo').onclick = () => closeModal(true);
-const whatEdit = why => !why ? 'the last edit' : why.startsWith('start over') ? 'starting over' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
+const whatEdit = why => !why ? 'the last edit' : why.startsWith('replace') ? 'the sentence you re-recorded' : why.startsWith('start over') ? 'starting over' : why.startsWith('start') ? 'your last take' : why.startsWith('punch') ? 'your last flub cut' : 'the last edit';
 async function landed(r, verb) {
   stopPlay(); viewEnd = null;
   tlDur = r.dur; showDur(); hideChunk(); await loadWave(); loadAlign();
@@ -1002,7 +1217,7 @@ function markResume() {
 async function doUndo() {
   const pk = await api(`/api/undo?id=${sec.id}&peek=1`, { method:'POST' });
   if (!pk.why) { say('Nothing to undo.'); return; }
-  if (pk.removes > 5) {
+  if (pk.removes > 5 && !pk.why.startsWith('replace')) {       // undoing a sentence fix brings the old one back, it removes no reading
     const ok = await askModal(`Remove ${fmt(pk.removes)} of reading?`,
       `Undo takes back ${whatEdit(pk.why)}, which removes ${fmt(pk.removes)} from the end of this section. ` +
       `You can bring it back with Redo (Shift+U). To move your place in the script instead, use ↑ ↓.`,
@@ -1022,8 +1237,8 @@ async function doRedo() {
 async function home() {
   if (mode === 'recording') await stopRec();
   stopPlay();                                  // leaving the section stops playback (Dave, 2026-12-30)
-  if (mode === 'cut' || mode === 'preroll') { clearTimeout(readTimer); endPickup(); hideChunk(); }
-  sec = null; $('home').classList.remove('hidden'); $('section').classList.add('hidden');
+  if (mode === 'cut' || mode === 'preroll') { clearTimeout(readTimer); endPickup(); await cancelReplace(); hideChunk(); }
+  sec = null; flags = []; sel = null; $('home').classList.remove('hidden'); $('section').classList.add('hidden');
   $('dock').classList.add('hidden'); $('homeBtn').classList.add('hidden'); setMode('idle'); say('');
   $('clockLbl').textContent = 'book';
   const b = await api('/api/book');
@@ -1033,7 +1248,8 @@ async function home() {
   $('clock').firstChild.nodeValue = fmt(total);
   $('secs').innerHTML = b.sections.map(s => `<tr class="sec" data-id="${s.id}"><td class="id">${s.id}</td><td>${esc(s.title)}${s.stale ? ' <span class="st ready">script changed since recording</span>' : ''}</td>
     <td class="n">${s.words.toLocaleString()}</td><td class="n">${fmt(s.est_seconds)}</td><td class="n">${s.dur ? fmt(s.dur) : ''}</td>
-    <td>${s.quality ? `<span class="dot ${s.quality}"></span>` : ''}</td><td>${stateLabel(s)}</td></tr>`).join('');
+    <td>${s.quality ? `<span class="dot ${s.quality}"></span>` : ''}</td>
+    <td>${s.flags ? `<span class="chk">● ${s.flags} to check</span>` : ''}</td><td>${stateLabel(s)}</td></tr>`).join('');
   document.querySelectorAll('tr.sec').forEach(tr => tr.onclick = () => open(tr.dataset.id));
 }
 // plain-language status; the stored states stay as they are
@@ -1052,10 +1268,17 @@ async function open(id) {
   $('ttl').textContent = s.title; $('sub').textContent = `${s.id} · ${s.passages.length} passages`; $('clockLbl').textContent = 'kept';
   $('page').innerHTML = s.passages.map(p => `<div class="passage" data-id="${p.id}"><span class="pid">${p.id}</span>
     ${(p.notes || []).length ? `<div class="note">${p.notes.map(esc).join(' · ')}</div>` : ''}${render(p.text)}</div>`).join('');
-  document.querySelectorAll('.passage').forEach((el, i) => el.onclick = () => { setPassage(i, false); showChunk(i); });
+  document.querySelectorAll('.passage').forEach((el, i) => el.onclick = e => {
+    const w = e.target.closest('.w');
+    setPassage(i, false);
+    if (mode !== 'idle') return;
+    if (w && w.dataset.flag) showFlag(w.dataset.flag);
+    else if (w && +w.dataset.i >= 0 && i <= passageAt(tlDur)) pickSentence(i, +w.dataset.i, e.shiftKey);
+    else showChunk(i);
+  });
   const at = s.passages.findIndex(p => p.id === s.state.passage);
   setPassage(at >= 0 ? at : 0);
-  hideChunk(); aln = { starts:{}, words:[], pending:0 };
+  hideChunk(); aln = { starts:{}, words:[], pending:0 }; flags = []; subLine();
   showDur(); setMode('idle'); await loadWave(); markResume(); loadAlign();
   showReport(s.state.qc || (tlDur ? await api(`/api/qc?id=${id}`) : null));
   say(tlDur ? `Resuming at ${fmt(tlDur)}. Press Space to hear where you stopped, R to record.` : 'Press R when ready.');

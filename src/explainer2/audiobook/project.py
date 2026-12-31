@@ -31,6 +31,7 @@ TAIL_S = 0.5              # kept after the last word of every take
 HEADER = 44
 MAX_JOIN_PAUSE = 1.5       # longest pause a punch-in keeps; longer is hunting for your place
 FADE_S = 0.008            # fade at each join; joins sit inside pauses, so this is inaudible
+REPLACE_TTL = 120.0       # a sentence replacement must start recording this soon after it is set up
 STATES = ("not_started", "recording", "recorded", "reviewed", "approved", "mastered")
 
 
@@ -265,14 +266,79 @@ class Book:
         name = f"seg_{(max(nums) + 1 if nums else 1):04d}"
         (d / f"{name}.wav").write_bytes(_wav_header(SR, 0))
         st = self.state(sid)
+        rep = st.get("pending_replace") or {}
+        if rep and time.time() - rep.get("at", 0) < REPLACE_TTL:
+            new = {"seg": name, "in": 0.0, "out": None, "lead": rep["lead"], "tail": rep["tail"],
+                   "replaces": [rep["a"], rep["b"]], "recorded": time.strftime("%Y-%m-%d %H:%M:%S")}
+            self.save_edl(sid, self._splice(sid, rep["a"], rep["b"], new),
+                          f"replace {rep['a']:.2f}-{rep['b']:.2f}s")
+            # a fix inside a finished section leaves it finished
+            self.set_state(sid, pending_replace=None, pending_punch=None,
+                           replacing={"seg": name, "passage": rep.get("passage")},
+                           **({} if st.get("state") not in (None, "not_started") else {"state": "recording"}))
+            return name
         pend = st.get("pending_punch") or {}
         edl = self.edl(sid)
         edl.append({"seg": name, "in": 0.0, "out": None,
                     **({"lead": pend["lead"]} if pend.get("lead") is not None else {}),
                     "recorded": time.strftime("%Y-%m-%d %H:%M:%S")})
         self.save_edl(sid, edl, f"start {name}")
-        self.set_state(sid, state="recording", pending_punch=None)
+        self.set_state(sid, state="recording", pending_punch=None, pending_replace=None, replacing=None)
         return name
+
+    # -- replacing a sentence in the middle of a section
+    def replace_cuts(self, sid, t0, t1, prev_end=None, next_start=None):
+        """Cut points for re-recording the words heard from t0 to t1: a in the pause before
+        them, b in the pause after, and how much of each pause the new take keeps (lead and
+        tail), so both joins keep the pauses of the original read."""
+        dur = self.duration(sid)
+        if prev_end is None or t0 < 0.4:
+            a, gap = max(0.0, t0 - 0.3), 2 * min(t0, 0.3)
+        else:
+            a, gap = (prev_end + t0) / 2, max(0.1, t0 - prev_end)
+            for c in self.pauses(sid, t0 + 0.4, window=30):
+                if prev_end - 0.3 <= c["t"] <= t0 + 0.1:
+                    a, gap = c["t"], c["len"]
+                    break
+        if next_start is None or t1 >= dur - 0.3:
+            b, tail = dur, TAIL_S
+        else:
+            b, gap2 = (t1 + next_start) / 2, max(0.1, next_start - t1)
+            for c in self.pauses(sid, next_start + 0.4, window=30):
+                if t1 - 0.1 <= c["t"] <= next_start + 0.1:
+                    b, gap2 = c["t"], c["len"]
+                    break
+            tail = max(0.15, gap2 / 2)
+        return {"a": round(a, 3), "b": round(b, 3), "lead": round(max(0.15, gap / 2), 3), "tail": round(tail, 3)}
+
+    def begin_replace(self, sid, a, b, lead, tail):
+        """The next take replaces the timeline from a to b and keeps everything after b.
+        Nothing changes until that take starts, and the take is one Undo."""
+        if not (0 <= a < b <= self.duration(sid) + 0.01):
+            raise ValueError(f"bad span {a}-{b}")
+        self.set_state(sid, pending_replace={"a": a, "b": b, "lead": lead, "tail": tail, "at": time.time(),
+                                             "passage": self.state(sid).get("passage")})
+
+    def cancel_replace(self, sid):
+        self.set_state(sid, pending_replace=None)
+
+    def _splice(self, sid, a, b, new):
+        """The edl with timeline a..b swapped for `new`; segments stay on disk."""
+        before, after = [], []
+        for e in self.entries(sid):
+            s, en, i0 = e["start"], e["start"] + e["len"], e.get("in", 0.0)
+            rec = {k: v for k, v in e.items() if k not in ("path", "start", "len", "end_in_seg")}
+            if s < a - 1e-6:
+                r = dict(rec)
+                if en > a:
+                    r["out"] = round(i0 + (a - s), 3)
+                before.append(r)
+            if en > b + 1e-6:
+                r = dict(rec)
+                if s < b:
+                    r["in"] = round(i0 + (b - s), 3)
+                after.append(r)
+        return before + [new] + after
 
     def append(self, sid, seg, data):
         p = self.sdir(sid) / f"{seg}.wav"
@@ -301,13 +367,24 @@ class Book:
             y = hum_filter(x)
             fl = self.floor_db()
             on, off = speech_onset(y, fl), speech_end(y, fl)
-            lead = e.pop("lead", None)
-            e["passage"] = self.state(sid).get("passage")    # where the reader was at stop
+            lead, tail = e.pop("lead", None), e.pop("tail", None)
+            st = self.state(sid)
+            rep = st.get("replacing") if (st.get("replacing") or {}).get("seg") == seg else None
+            if rep and on is None:            # nothing said: the old sentence goes back
+                _atomic(self.sdir(sid) / "edl.json", edl)
+                self.undo(sid)
+                self._pop(sid, "edl_redo.jsonl")
+                self.set_state(sid, replacing=None, passage=rep.get("passage") or st.get("passage"))
+                return self.duration(sid)
+            if not rep:
+                e["passage"] = st.get("passage")    # where the reader was at stop
             if on is not None:
                 e["in"] = round(max(0.0, on - (lead if lead is not None else LEAD_S)), 3)
             if off is not None and off > (on or 0):
-                e["out"] = round(min(len(x) / SR, off + TAIL_S), 3)
+                e["out"] = round(min(len(x) / SR, off + (tail if tail is not None else TAIL_S)), 3)
             _atomic(self.sdir(sid) / "edl.json", edl)
+            if rep:          # back to where the reading had got to
+                self.set_state(sid, replacing=None, passage=rep.get("passage") or st.get("passage"))
         return self.duration(sid)
 
     # -- reading the timeline
@@ -339,17 +416,18 @@ class Book:
         m = len(x) // k
         return np.abs(x[:m * k]).reshape(m, k).max(axis=1).round(4).tolist()
 
-    def qc(self, sid):
-        """Quality of the last take (the last span in the edit list) and of the section."""
+    def qc(self, sid, seg=None):
+        """Quality of the last take (the last span in the edit list, or the span of `seg`)
+        and of the section."""
         ents = self.entries(sid)
         if not ents:
             return {"take": None, "section": None}
-        last = ents[-1]
+        last = next((e for e in ents if e["seg"] == seg), ents[-1])
         fl = self.floor_db()
         rp = self.root / "roomtone.wav"
         room = sf.read(str(rp), dtype="float32")[0][int(0.5 * SR):] if rp.exists() else None
         take = audio_qc(self.read_range(sid, last["start"], last["start"] + last["len"]), fl, room)
-        dur = last["start"] + last["len"]
+        dur = ents[-1]["start"] + ents[-1]["len"]
         sec = audio_qc(self.read_range(sid, 0, dur), fl, room) if len(ents) > 1 else take
         return {"take": take, "section": sec}
 
