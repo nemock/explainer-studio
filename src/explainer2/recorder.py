@@ -28,6 +28,10 @@ Flub (2026-12-10, docs/video-booth-flub.md): /pauses lists the cut points in a c
 and /save with cut= and len= joins a pickup onto that take at the cut instead of replacing
 it. The take before the cut and the raw pickup both go to the takes archive.
 
+Sentence fix and yellow words (2026-12-30, same doc): /segments lists the card words the
+transcript heard differently (wordcheck.py), /locate finds a sentence in the take, and /save
+with cut=, end=, lead= and tail= puts a new reading of it in place of the old one.
+
 Run it in the background; it returns when the operator clicks "Finish" in the browser."""
 import fcntl
 import atexit, json, os, queue, re, shutil, signal, subprocess, sys, threading, time
@@ -36,7 +40,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from .media import scriptguard
-from . import audiofeedback, boothinfo, flub
+from . import audiofeedback, boothinfo, flub, wordcheck
 
 ASSETS = Path(__file__).parent / "assets"
 WPM = 150                    # matches the client + script-playbook read-rate math
@@ -415,6 +419,7 @@ def run(proj, open_browser=True):
     backed_up = set()                # files already snapshotted to .pre-booth.bak this session
     qc_cache = {}                    # stem -> (mtime, qc dict)
     drift_state = {}                 # stem -> {"status": ..., "drift": float, "asr_text": str}
+    heard = {}                       # stem -> (take_sig, transcript): the last one of that take, whatever drift_state says
     words_state = {}                 # stem -> {"sig": take_sig, "words": [[w, start, end]]} (flub highlight)
     words_tried = set()              # (stem, sig) whisper has already been asked about this session
     drift_q = queue.Queue()
@@ -458,8 +463,9 @@ def run(proj, open_browser=True):
             return n
         return 0
 
-    def save_pickup(sid, pickup, cut, pause):
-        """Flub: join a pickup onto the card's take at `cut`, as one new current take.
+    def save_pickup(sid, pickup, join):
+        """Flub or sentence fix: `join(base, pickup, out)` makes the pickup and the card's take
+        into one new current take. Returns (what join returned, the archived take's number).
 
         The raw pickup is archived first, so a join that fails loses nothing and leaves the
         card's take as it was. Then the uncut take is archived like any replaced take."""
@@ -471,9 +477,9 @@ def run(proj, open_browser=True):
         scriptguard.stamp(vdir, raw, text, seg_id=sid, slide=slide, source="booth-pickup")
         joined = vdir / f"{st}.joined.tmp"
         try:
-            flub.join(wav(sid), pickup, cut, pause, joined)
+            made = join(wav(sid), pickup, joined)
             before = scriptguard.read_meta(vdir, st)
-            archive_take(sid)
+            prev = archive_take(sid)
             joined.replace(wav(sid))
         finally:
             joined.unlink(missing_ok=True)
@@ -485,6 +491,7 @@ def run(proj, open_browser=True):
         elif before:
             scriptguard.stamp(vdir, st, before.get("text", ""), seg_id=sid, slide=slide,
                               source="booth")
+        return made, prev
 
     def card(sid):
         return next((s for s in cur["segs"] if s["id"] == sid), None)
@@ -581,11 +588,16 @@ def run(proj, open_browser=True):
         Runs before the server opens, so a Finish can never beat it. The verdict comes from
         the stored transcript against the card's text NOW; a re-recorded card has a new
         wav, matches nothing here, and backfill queues it."""
-        from .media.adlib import _drift, load_transcripts, saved_transcript
+        from .media.adlib import _drift, load_transcripts, saved_transcript, take_sig
         saved = load_transcripts(work_dir)
         for s in cur["segs"]:
             asr = saved_transcript(saved, wav(s["id"]))
             if asr is not None:
+                sig = take_sig(wav(s["id"]))
+                heard[cur["stem"][s["id"]]] = (sig, asr)
+                words = saved[wav(s["id"]).stem].get("words")
+                if words:                    # a reopened booth can place a sentence at once
+                    words_state[cur["stem"][s["id"]]] = {"sig": sig, "words": words}
                 drift_state[cur["stem"][s["id"]]] = {"status": "done", "asr_text": asr,
                                                      "drift": _drift(s["text"], asr)}
 
@@ -641,6 +653,7 @@ def run(proj, open_browser=True):
                 d = _drift(c["text"] if c else "", asr)
                 # a re-take may have landed mid-transcription — only publish if still current
                 if take_sig(f) == sig:
+                    heard[st] = (sig, asr)
                     if getattr(asr, "words", None):
                         words_state[st] = {"sig": sig, "words": list(asr.words)}
                     drift_state[st] = {"status": "done", "drift": d, "asr_text": asr}
@@ -755,33 +768,57 @@ def run(proj, open_browser=True):
             drift_enqueue(sid)
         return True
 
-    def cut_points(sid):
-        """/pauses: the cut points of this card's take. Once whisper's word times for this
-        take are in, each cut has `char`, the offset in the card text where the words still
-        to read begin, and `words` is "transcript". Before that there is no `char` (a guess
-        would point him at the wrong words) and `words` is "pending", or "deferred" while a
-        render holds whisper off, or "none" if no word times are coming. Asking moves the
-        card to the front of the drift queue, and queues it once more if its take was never
-        transcribed with word times (a take restored from an earlier session)."""
+    def word_times(sid):
+        """(whisper's word times for the take on disk, or None, and why not: "pending",
+        "deferred" while a render holds whisper off, "none" if none are coming). Asking moves
+        the card to the front of the drift queue, and queues it once more if its take was
+        never transcribed with word times (a take restored from an earlier session)."""
         from .media.adlib import take_sig
-        f = wav(sid)
-        cands = flub.pauses(f)
-        text = (card(sid) or {}).get("text", "")
         st = cur["stem"][sid]
-        sig = take_sig(f)
+        sig = take_sig(wav(sid))
         ws = words_state.get(st)
         if ws and ws["sig"] == sig:
-            try:
-                return {"candidates": flub.transcript_chars(text, ws["words"], cands), "words": "transcript"}
-            except Exception as e:                   # a bad match must not cost the cut
-                print(f"FLUB: word match failed for card {sid + 1}: {e!r}", flush=True)
-                return {"candidates": cands, "words": "none"}
+            return ws["words"], "transcript"
         status = drift_state.get(st, {}).get("status")
         if status == "queued" or (status not in ("running", "deferred") and (st, tuple(sig or ())) not in words_tried):
             drift_enqueue(sid, front=True)
         status = drift_state.get(st, {}).get("status")
-        return {"candidates": cands,
-                "words": {"queued": "pending", "running": "pending", "deferred": "deferred"}.get(status, "none")}
+        return None, {"queued": "pending", "running": "pending", "deferred": "deferred"}.get(status, "none")
+
+    def locate(sid, w0, w1, mark):
+        """/locate: where card words w0..w1 are in the take, and the cuts to replace them."""
+        words, status = word_times(sid)
+        if words is None:
+            return {"status": status}
+        loc = flub.locate(wav(sid), (card(sid) or {}).get("text", ""), words, w0, w1, mark)
+        return {"status": "ok", **loc} if loc else {"status": "notfound"}
+
+    def questioned(sid, checks, approvals=None):
+        """The card's yellow words: what the transcript of this take heard differently, minus
+        what the operator cleared. An approved take has none: that ruling outranks a transcript.
+        A take waiting to be transcribed again (for its word times) keeps the words it has."""
+        from .media.adlib import is_approved, take_sig
+        sig, asr = heard.get(cur["stem"][sid]) or (None, "")
+        if not recorded(sid) or not sig or take_sig(wav(sid)) != sig or is_approved(work_dir, wav(sid), approvals):
+            return []
+        return wordcheck.open_words((card(sid) or {}).get("text", ""), asr,
+                                    wordcheck.cleared(checks, cur["stem"][sid], sig))
+
+    def cut_points(sid):
+        """/pauses: the cut points of this card's take. Once whisper's word times for this
+        take are in, each cut has `char`, the offset in the card text where the words still
+        to read begin, and `words` is "transcript". Before that there is no `char` (a guess
+        would point him at the wrong words) and `words` says why (see word_times)."""
+        cands = flub.pauses(wav(sid))
+        text = (card(sid) or {}).get("text", "")
+        words, status = word_times(sid)
+        if words is not None:
+            try:
+                return {"candidates": flub.transcript_chars(text, words, cands), "words": status}
+            except Exception as e:                   # a bad match must not cost the cut
+                print(f"FLUB: word match failed for card {sid + 1}: {e!r}", flush=True)
+                return {"candidates": cands, "words": "none"}
+        return {"candidates": cands, "words": status}
 
     def take_list(sid):
         st = cur["stem"][sid]
@@ -791,7 +828,7 @@ def run(proj, open_browser=True):
         for f in sorted(vdir.glob(f"{st}.take*.wav")):
             m = re.search(r"\.take(\d+)\.wav$", f.name)
             if m:
-                # a flub's raw pickup is only the end of the card: listen, never promote
+                # a raw pickup is only part of the card: listen, never promote
                 pick = (scriptguard.read_meta(vdir, f.stem) or {}).get("source") == "booth-pickup"
                 out.append({"take": int(m.group(1)), "pickup": pick,
                             "label": f"{'pickup' if pick else 'take'} {m.group(1)}",
@@ -913,7 +950,7 @@ def run(proj, open_browser=True):
             elif p.path == "/segments":
                 segs = refresh()   # HOT RELOAD: always reflect what's on disk right now
                 from .media.adlib import is_approved, load_approvals
-                req, apv = _request(), load_approvals(work_dir)
+                req, apv, checks = _request(), load_approvals(work_dir), wordcheck.load(work_dir)
                 out = []
                 for s in segs:
                     st = cur["stem"][s["id"]]
@@ -922,6 +959,7 @@ def run(proj, open_browser=True):
                                 "qc": qc_cache.get(st, (None, None))[1] if recorded(s["id"]) else None,
                                 "drift": drift_state.get(st),
                                 "needs": needs(s["id"], req),
+                                "flags": questioned(s["id"], checks, apv),
                                 "approved": recorded(s["id"]) and is_approved(work_dir, wav(s["id"]), apv)})
                 self._send(200, json.dumps(out))
             elif p.path == "/mic":
@@ -943,6 +981,16 @@ def run(proj, open_browser=True):
                     self._send(200, json.dumps(cut_points(sid)))
                 except Exception as e:
                     print(f"FLUB: no pauses for card {sid + 1}: {e!r}", flush=True)
+                    self._send(500, b"{}")
+            elif p.path == "/locate":          # sentence fix: where these card words are in the take
+                sid = int(self._q("seg"))
+                if sid not in cur["stem"] or not recorded(sid):
+                    return self._send(404, b"{}")
+                try:
+                    mark = (int(self._q("m0")), int(self._q("m1"))) if self._q("m0", "") else None
+                    self._send(200, json.dumps(locate(sid, int(self._q("w0")), int(self._q("w1")), mark)))
+                except Exception as e:
+                    print(f"SENTENCE: card {sid + 1} not located: {e!r}", flush=True)
                     self._send(500, b"{}")
             elif p.path == "/takes":
                 sid = int(self._q("seg"))
@@ -969,24 +1017,34 @@ def run(proj, open_browser=True):
 
         def _save_pickup(self, sid, webm):
             tmp = webm.with_suffix(".pickup.tmp")
-            err = None
+            err = made = prev = None
+            q = lambda k: float(self._q(k, "0"))
+            fix = bool(self._q("end", ""))      # a sentence in the middle, not the rest of the card
             try:
                 r = subprocess.run([FFMPEG, "-hide_banner", "-y", "-i", str(webm), "-ar", "48000",
                                     "-ac", "1", "-f", "wav", str(tmp)], capture_output=True)
                 if r.returncode:
                     raise RuntimeError("ffmpeg could not read the pickup")
-                save_pickup(sid, tmp, float(self._q("cut")), float(self._q("len", "0")))
+                from .media.adlib import take_sig
+                old = take_sig(wav(sid))
+                made, prev = save_pickup(sid, tmp, lambda base, pickup, out: (
+                    flub.splice(base, pickup, q("cut"), q("end"), q("lead"), q("tail"), out) if fix
+                    else flub.join(base, pickup, q("cut"), q("len"), out)))
+                if fix:
+                    wordcheck.carry(work_dir, cur["stem"][sid], old, take_sig(wav(sid)),
+                                    int(self._q("w0")), int(self._q("w1")))
             except Exception as e:
                 err = str(e)[:200]
                 print(f"FLUB: card {sid + 1} pickup not joined: {e!r}", flush=True)
             webm.unlink(missing_ok=True)
             tmp.unlink(missing_ok=True)
-            q = None
+            qc = None
             if err is None:
-                q = qc_for(sid, force=True)
+                qc = qc_for(sid, force=True)
                 drift_enqueue(sid)
             self._send(200 if err is None else 500, json.dumps(
-                {"ok": err is None, "seg": sid, "takes": takes(sid), "qc": q, "error": err}))
+                {"ok": err is None, "seg": sid, "takes": takes(sid), "qc": qc, "error": err,
+                 "take": made, "prev": prev}))
 
         def do_POST(self):
             p = urlparse(self.path)
@@ -1046,6 +1104,16 @@ def run(proj, open_browser=True):
                 except Exception:
                     ok = False
                 self._send(200 if ok else 400, json.dumps({"ok": ok}))
+            elif p.path == "/wordok":          # "Sounds fine" on a yellow word
+                try:
+                    from .media.adlib import take_sig
+                    b = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                    sid = int(b["seg"])
+                    wordcheck.clear(work_dir, cur["stem"][sid], take_sig(wav(sid)),
+                                    int(b["w0"]), int(b["w1"]), str(b["text"]))
+                    self._send(200, json.dumps({"ok": True}))
+                except Exception:
+                    self._send(400, json.dumps({"ok": False}))
             elif p.path == "/mic":             # the operator picked a mic: every booth uses it
                 try:
                     body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))

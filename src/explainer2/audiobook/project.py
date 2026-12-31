@@ -316,20 +316,8 @@ class Book:
         stay within `below` dB of the loud speech nearby, up to `reach` s each side. Whisper's
         word end often comes before a word's tail ("frustrated" at INTRO 2:23, 2026-12-30)."""
         w0 = max(0.0, t0 - 3.0)
-        x = self.read_range(sid, w0, t1 + 3.0)
-        f = frame_db(hum_filter(x))
-        if not len(f):
-            return t0, t1
-        thr = float(np.percentile(f, 95)) - below
-        i0, i1 = int((t0 - w0) / 0.02), min(len(f) - 1, int((t1 - w0) / 0.02))
-        n = int(reach / 0.02)
-        a = i0
-        while a > max(0, i0 - n) and f[a - 1] > thr:
-            a -= 1
-        z = i1
-        while z < min(len(f) - 1, i1 + n) and f[z + 1] > thr:
-            z += 1
-        return round(w0 + a * 0.02, 3), round(w0 + (z + 1) * 0.02, 3)
+        a, z = widen(frame_db(hum_filter(self.read_range(sid, w0, t1 + 3.0))), t0 - w0, t1 - w0, below, reach)
+        return round(w0 + a, 3), round(w0 + z, 3)
 
     def begin_replace(self, sid, a, b, lead, tail):
         """The next take replaces the timeline from a to b and keeps everything after b.
@@ -643,6 +631,22 @@ def _threshold(fdb, floor):
     """Silence threshold in dBFS: above the measured room floor, below speech."""
     base = floor if floor is not None else float(np.percentile(fdb, 10))
     return min(base + 12, -38.0)
+
+
+def widen(f, t0, t1, below=30.0, reach=0.5):
+    """Book.voice_span on frame levels `f` (20 ms each); times are from the start of `f`."""
+    if not len(f):
+        return t0, t1
+    thr = float(np.percentile(f, 95)) - below
+    i0, i1 = min(len(f) - 1, int(t0 / 0.02)), min(len(f) - 1, int(t1 / 0.02))
+    n = int(reach / 0.02)
+    a = i0
+    while a > max(0, i0 - n) and f[a - 1] > thr:
+        a -= 1
+    z = i1
+    while z < min(len(f) - 1, i1 + n) and f[z + 1] > thr:
+        z += 1
+    return a * 0.02, (z + 1) * 0.02
 
 
 def speech_end(x, floor=None, hold_s=0.15):
