@@ -7,9 +7,10 @@ Synthetic speech through the real booth server over HTTP, whisper stubbed out (t
 are test_booth_flub's). Covers which words turn yellow and which transcript slips do not,
 "Sounds fine", finding a sentence, the splice (what is outside it is untouched, the pauses
 stay, the stop key's thunk does not land mid-card), a longer reading, the takes archive and
-undo, a silent reading, and that the render refuses the old timeline afterwards.
+undo, a silent reading, a page that has to wait for a render, and that the render refuses the old timeline afterwards.
 """
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -22,10 +23,11 @@ import test_booth_flub as tb                              # noqa: E402
 from test_booth_flub import SR, Booth, audio, gaps, near, webm   # noqa: E402
 
 from explainer2 import flub, recorder, wordcheck          # noqa: E402
-from explainer2.media import timelineguard                # noqa: E402
+from explainer2.media import adlib, timelineguard                # noqa: E402
 from explainer2.project import Project                    # noqa: E402
 
 TEXT = "Here is the first line. Been less frustrated lately. And this one closes the card."
+SHOT = os.environ.get("BOOTH_SHOT")          # a .png path: keep pictures of the waiting page
 SAID = {"text": TEXT.replace("less", "lost")}
 
 
@@ -56,6 +58,45 @@ def question_checks():
                  ("So take a peek.", "Take a peak."), ("And the one we use.", "The one we use.")):
         assert q(a, b) == [], (a, b, q(a, b))
     assert wordcheck.questions("", "x") == [] == wordcheck.questions("x", "")
+
+
+def page_waits(b, flags, end_render):
+    """The page on a card whose sentence cannot be placed until a render ends."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        br = p.chromium.launch()
+        pg = br.new_page(viewport={"width": 1400, "height": 900})
+        errs = []
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.goto(f"http://127.0.0.1:{b.port}/")
+        pg.wait_for_selector("#list .chip")
+        pg.keyboard.press("Tab")
+        pg.click("#fText .w.flag")
+        pg.wait_for_function("document.getElementById('cutMsg').textContent.includes('A render is using the Mac')")
+        assert b.card()["flags"] == flags and b.card()["drift"]["status"] == "deferred", b.card()
+        assert "wait" in pg.get_attribute("#cutBar", "class") and pg.is_disabled("#fxRec") and pg.is_disabled("#fxPlay")
+        for key in ("r", "Space"):
+            pg.keyboard.press(key)
+            assert "waiting for a render" in pg.inner_text("#fStatus").lower(), (key, pg.inner_text("#fStatus"))
+            assert pg.evaluate("fix.mode") == "pick" and pg.evaluate("activeId") is None
+        if SHOT:
+            pg.screenshot(path=SHOT)
+        pg.keyboard.press("Escape")
+        pg.keyboard.press("Tab")
+        pg.wait_for_selector("#waitChip.on", timeout=15000)
+        assert "render running" in pg.inner_text("#waitChip").lower()
+        if SHOT:
+            pg.screenshot(path=SHOT.replace(".png", "_list.png"))
+        pg.keyboard.press("Tab")
+        pg.click("#fText .w.flag")
+        pg.keyboard.press("r")
+        end_render()
+        pg.wait_for_selector("#cutBar.fix:not(.wait) #fxRec:enabled", timeout=60000)
+        assert "ready now" in pg.inner_text("#fStatus").lower(), pg.inner_text("#fStatus")
+        pg.keyboard.press("Escape")
+        pg.wait_for_selector("#waitChip.on", state="hidden", timeout=15000)
+        assert not errs, errs
+        br.close()
 
 
 def main():
@@ -139,8 +180,9 @@ def main():
                              webm(audio(("r", 1.0), ("w", 2.0), ("r", 1.0))))
             assert code == 200 and r["ok"], r
             near(len(read(cur)) / SR, n / SR, 0.12)
-        # 9. Reopened while a render holds whisper off: asking where a yellow word is cannot
-        #    be answered yet, but the word stays yellow (2026-12-31: it vanished).
+        # 9. Reopened while a render holds whisper off (2026-12-31): the word times saved with
+        #    the transcript place a sentence at once. A project from before they were saved has
+        #    to wait: the yellow stays, and the page says it is not ready instead of ignoring R.
         b.checked()
         flags = b.card()["flags"]
         assert flags
@@ -148,9 +190,12 @@ def main():
         try:
             b2 = Booth(proj)
             assert b2.card()["flags"] == flags
-            assert b2.call("/locate?seg=0&w0=6&w1=6")[1]["status"] in ("pending", "deferred")
-            b2.wait(lambda: b2.card()["drift"]["status"] == "deferred")
-            assert b2.card()["flags"] == flags, b2.card()
+            assert b2.call("/locate?seg=0&w0=6&w1=6")[1]["status"] == "ok"
+            saved = proj.work / adlib.TRANSCRIPTS
+            data = json.loads(saved.read_text())
+            assert data["seg_000"].pop("words")
+            saved.write_text(json.dumps(data))
+            page_waits(Booth(proj), flags, lambda: setattr(recorder, "_render_active", real))
         finally:
             recorder._render_active = real
         # 10. An approved take has no yellow words: his ruling outranks the transcript.

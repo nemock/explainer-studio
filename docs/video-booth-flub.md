@@ -102,6 +102,12 @@ in `work/word_checks.json`, keyed to the take. Replacing a sentence keeps the on
 
 Test: `tools/test_booth_card_sentence.py`.
 
+**When the booth is not ready.** Placing a sentence needs the take's word times, and whisper
+stands down during a render. Cards already transcribed keep theirs between sessions, so they
+open at once. Otherwise the bar turns amber with NOT READY and the reason, Listen and Re-record
+are greyed out, R and Space say what they are waiting for, and it opens by itself. In the list,
+the header shows how many cards are still to be checked. Recording whole cards works throughout.
+
 ## What lands on disk
 
 - `voiceover/seg_NNN.wav`: one joined take, 48 kHz 16-bit mono, with its `.meta.json` stamp.
@@ -139,7 +145,8 @@ before the cut. Tick Approve take if it does say the card.
   offset in the card text where the unread words start), `pending`, `deferred` (a render is
   running) or `none` (no word times are coming: drift is off or failed). Asking moves the card to
   the front of the drift queue, and queues it once more if its take was never transcribed with
-  word times (a take restored from an earlier session). `POST /save?seg=N&cut=T&len=L` joins a
+  word times (a take from before 2026-12-31, when word times began to be saved with the
+  transcript in `work/drift_transcripts.json`). `POST /save?seg=N&cut=T&len=L` joins a
   pickup; `/save` without `cut` is unchanged.
 
 Tests: `PYTHONPATH=src ~/myenv/bin/python3.12 tools/test_booth_flub.py` (synthetic audio, no mic

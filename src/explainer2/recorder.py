@@ -593,7 +593,11 @@ def run(proj, open_browser=True):
         for s in cur["segs"]:
             asr = saved_transcript(saved, wav(s["id"]))
             if asr is not None:
-                heard[cur["stem"][s["id"]]] = (take_sig(wav(s["id"])), asr)
+                sig = take_sig(wav(s["id"]))
+                heard[cur["stem"][s["id"]]] = (sig, asr)
+                words = saved[wav(s["id"]).stem].get("words")
+                if words:                    # a reopened booth can place a sentence at once
+                    words_state[cur["stem"][s["id"]]] = {"sig": sig, "words": words}
                 drift_state[cur["stem"][s["id"]]] = {"status": "done", "asr_text": asr,
                                                      "drift": _drift(s["text"], asr)}
 

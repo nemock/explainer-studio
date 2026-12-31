@@ -209,7 +209,8 @@ def save_transcript(work, wav, sig, asr):
     path = Path(work) / TRANSCRIPTS
     try:
         data = load_transcripts(work)
-        data[Path(wav).stem] = {"sig": sig, "asr_text": asr}
+        data[Path(wav).stem] = {"sig": sig, "asr_text": asr,
+                                **({"words": list(asr.words)} if getattr(asr, "words", None) else {})}
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
         os.replace(tmp, path)

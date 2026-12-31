@@ -178,6 +178,17 @@
   .w.flag.sel { background:#5A420A; box-shadow:0 0 0 3px #5A420A; }
   #cutBar.fix { border-color:#2B6E86; background:#0B1A23; }
   #cutBar.fix #cutMsg { color:#CDEFFA; }
+  /* the picked words are not placed in the take yet, so R and Space cannot work */
+  #cutBar.fix.wait { border-color:var(--warn); background:#1A1206; }
+  #cutBar.fix.wait #cutMsg { color:#FFE0B0; }
+  #cutBar.fix.wait #cutMsg::before { content:"NOT READY"; display:inline-block; margin-right:10px; padding:2px 9px; border-radius:999px;
+    background:var(--warn); color:#1A1206; font:700 11px var(--mono); letter-spacing:.08em; animation:blink 1.6s infinite; }
+  #cutBar.nudge { animation:nudge .3s; }
+  @keyframes nudge { 25% { transform:translateX(-7px); } 75% { transform:translateX(7px); } }
+  #cutKeys button:disabled { opacity:.4; cursor:not-allowed; }
+  #waitChip { display:none; flex:none; padding:7px 12px; border:1px solid #7A5A1E; border-radius:999px; background:#171208;
+    color:var(--warn); font:600 12px var(--mono); }
+  #waitChip.on { display:inline-block; }
   #cutBar.fix.yellow { border-color:#7A5A1E; background:#171208; }
   #cutBar.fix.yellow #cutMsg { color:#FFD36B; }
   #cutKeys button { min-height:34px; padding:0 12px; font-size:13px; margin-right:8px; }
@@ -218,6 +229,7 @@
 <div class="ident"></div>
 <header>
   <span id="state" class="pill">ready</span>
+  <span id="waitChip"></span>
   <div class="meterbox">
     <canvas id="meter" width="1200" height="64" title="Input level: green segments are where your loud words should land; the white tick is the peak, the grey tick your room-tone floor"></canvas>
     <label class="micline">Mic <select id="micSel"><option>mic…</option></select></label>
@@ -715,6 +727,11 @@ function progress() {
   const need = segs.filter(s => needsMic(s) || (s.qc && s.qc.level === 'bad')).length;
   const pill = $('state'), busy = activeId !== null;
   pill.textContent = busy ? 'recording' : 'ready'; pill.className = 'pill' + (busy ? ' rec' : '');
+  const nOf = (...st) => segs.filter(s => s.recorded && s.drift && st.includes(s.drift.status)).length;
+  const held = nOf('deferred'), todo = held + nOf('queued', 'running'), cards = `${todo} card${todo === 1 ? '' : 's'}`;
+  $('waitChip').textContent = held ? `render running · ${cards} not checked yet` : `checking ${cards}…`;
+  $('waitChip').title = 'Recording works now. Yellow words and sentence fixes on these cards come when the check is done.';
+  $('waitChip').classList.toggle('on', todo > 0 && !busy);
   document.body.classList.toggle('rec', busy);
   const check = segs.reduce((a, s) => a + nFlags(s), 0);
   const total = segs.reduce((a, s) => a + readTime(s.text), 0);
@@ -1165,10 +1182,25 @@ async function locateFix(me, playIt) {
     r = await fetch(`/locate?seg=${me.id}&w0=${me.w0}&w1=${me.w1}` + (me.flag ? `&m0=${me.flag.w0}&m1=${me.flag.w1}` : '')).then(x => x.json());
   } catch (e) {}
   if (fix !== me || me.mode !== 'pick') return;
-  me.status = (r || {}).status || 'none'; me.loc = me.status === 'ok' ? r : null;
+  const waited = me.nudged;
+  me.status = r ? r.status || 'none' : 'offline'; me.loc = me.status === 'ok' ? r : null;
+  if (me.loc && waited) { me.nudged = false; flashStatus('Ready now', 2500); }
+  const card = segs.find(x => x.id === me.id), st = { pending: 'queued', deferred: 'deferred' }[me.status];
+  if (st && card && card.drift && card.drift.status !== st) { card.drift = { ...card.drift, status: st }; progress(); }   // the poll takes it from here
   showFix();
   if (me.loc && playIt) fixPlay();
-  if (me.status === 'pending' || me.status === 'deferred') setTimeout(() => fix === me && locateFix(me, playIt), 1000);
+  if (fixWaiting(me)) setTimeout(() => fix === me && locateFix(me, playIt), 1000);
+}
+const FIX_WAIT = { pending: 'Still finding this sentence in the recording. It takes a few seconds.',
+  deferred: 'A render is using the Mac. This opens by itself when the render ends. Until then you can close this and record whole cards.',
+  offline: 'The booth is not answering. If this stays, reload the page or reopen the booth.' };
+const fixWaiting = f => !!f && f.mode === 'pick' && !f.loc && f.status in FIX_WAIT;
+function fixNudge() {                        // R or Space before the words are placed: say so, never just nothing
+  fix.nudged = true;
+  const bar = $('cutBar');
+  bar.classList.remove('nudge'); void bar.offsetWidth; bar.classList.add('nudge');
+  flashStatus({ pending: 'Not ready yet: still finding the sentence', deferred: 'Not ready yet: waiting for a render to finish',
+    offline: 'Not ready: the booth is not answering' }[fix.status], 3000);
 }
 function fixStop() { if (fix && fix.src) { fix.src.onended = null; fix.src.stop(); fix.src = null; } }
 function fixRun(from, to, onend) {
@@ -1180,6 +1212,7 @@ function fixRun(from, to, onend) {
 }
 function fixPlay() {                         // Space: play, or stop what is playing
   if (fix.src) return fixStop();
+  if (fixWaiting(fix)) return fixNudge();
   const L = fix.loc, T = fix.take;
   if (fix.mode === 'done') fixRun(T.start - 2.5, T.start + T.len + 1.5);
   else if (L && fix.flag) fixRun(L.m0 - 3, L.m1 + 1.5);
@@ -1191,7 +1224,8 @@ function showFix() {
   bar.classList.add('on', 'fix');
   bar.classList.toggle('rec', m === 'rec');
   bar.classList.toggle('yellow', !!F && m === 'pick');
-  const why = { pending: 'finding it in the recording…', deferred: 'finding it once the render is done…',
+  bar.classList.toggle('wait', fixWaiting(f));
+  const why = { ...FIX_WAIT,
     none: 'no transcript for this take, so it cannot be placed. Esc, then F or R.',
     notfound: 'not in this take. Esc, then R reads the whole card again.' }[f.status];
   $('cutMsg').textContent = m === 'preroll' ? 'Pre-roll… then read the sentence'
@@ -1205,9 +1239,10 @@ function showFix() {
     : m === 'rec' ? '<kbd>R</kbd> or <kbd>Space</kbd> stop · <kbd>F</kbd> start the sentence again · <kbd>Esc</kbd> cancel, keep the old one'
     : m === 'saving' ? '&nbsp;'
     : m === 'done' ? b('fxPlay', '', '▶ Hear it in place', 'Space') + b('fxRec', 'ghost', '● Try again', 'R') + b('fxUndo', 'ghost', 'Bring back the old one', 'U') + '<kbd>Esc</kbd> done'
-    : (f.loc ? b('fxPlay', '', '▶ Listen', 'Space') + b('fxRec', 'ghost', '● Re-record this sentence', 'R') : '')
+    : (f.loc || fixWaiting(f) ? b('fxPlay', '', '▶ Listen', 'Space') + b('fxRec', 'ghost', '● Re-record this sentence', 'R') : '')
       + (F ? b('fxOk', 'good', '✓ Sounds fine') : '') + '<kbd>Esc</kbd> close'
       + (F ? '' : ' · <kbd>Shift</kbd>-click takes in the next sentence too');
+  if (fixWaiting(f)) $('fxPlay').disabled = $('fxRec').disabled = true;
   const wire = (id, fn) => { if ($(id)) $(id).onclick = e => { e.currentTarget.blur(); fn(); }; };
   wire('fxPlay', fixPlay); wire('fxOk', fixOk); wire('fxUndo', () => fixUndo(false));
   wire('fxRec', () => m === 'done' ? fixUndo(true) : fixRecord());
@@ -1230,6 +1265,7 @@ function drawFix() {
 }
 async function fixRecord() {
   const me = fix;
+  if (fixWaiting(me)) return fixNudge();
   if (!me || !me.loc || me.mode !== 'pick') return;
   me.mode = 'preroll'; me.note = ''; showFix();
   const go = () => {
@@ -1294,7 +1330,7 @@ function closeFix() {
   if (!fix) return;
   fixStop();
   fix = null;
-  $('cutBar').classList.remove('on', 'rec', 'fix', 'yellow');
+  $('cutBar').classList.remove('on', 'rec', 'fix', 'yellow', 'wait', 'nudge');
   unpin();
 }
 function fixKey(e) {                         // true: the key was for the sentence bar
