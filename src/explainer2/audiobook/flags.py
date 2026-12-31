@@ -185,7 +185,8 @@ def resolve(book, sid, words=None, starts=None, include_closed=False):
         if pi is not None:
             loc = locate_span(passages, words, starts, pi, w0, w1, dur)
             if loc:
-                r.update({"t0": loc["t0"], "t1": loc["t1"]})
+                t0, t1 = book.voice_span(sid, loc["t0"], loc["t1"])     # yellow covers the whole sound
+                r.update({"t0": t0, "t1": t1})
         if r["t0"] is None and f.get("seg"):        # the transcript missed it: the take's own time
             for e in book.entries(sid):
                 if e["seg"] == f["seg"] and e.get("in", 0.0) <= f["seg_t"] <= e["end_in_seg"]:

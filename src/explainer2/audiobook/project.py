@@ -311,6 +311,26 @@ class Book:
             tail = max(0.15, gap2 / 2)
         return {"a": round(a, 3), "b": round(b, 3), "lead": round(max(0.15, gap / 2), 3), "tail": round(tail, 3)}
 
+    def voice_span(self, sid, t0, t1, below=30.0, reach=0.5):
+        """Widen t0..t1 (transcript word times) to the sound of the words: out while frames
+        stay within `below` dB of the loud speech nearby, up to `reach` s each side. Whisper's
+        word end often comes before a word's tail ("frustrated" at INTRO 2:23, 2026-12-30)."""
+        w0 = max(0.0, t0 - 3.0)
+        x = self.read_range(sid, w0, t1 + 3.0)
+        f = frame_db(hum_filter(x))
+        if not len(f):
+            return t0, t1
+        thr = float(np.percentile(f, 95)) - below
+        i0, i1 = int((t0 - w0) / 0.02), min(len(f) - 1, int((t1 - w0) / 0.02))
+        n = int(reach / 0.02)
+        a = i0
+        while a > max(0, i0 - n) and f[a - 1] > thr:
+            a -= 1
+        z = i1
+        while z < min(len(f) - 1, i1 + n) and f[z + 1] > thr:
+            z += 1
+        return round(w0 + a * 0.02, 3), round(w0 + (z + 1) * 0.02, 3)
+
     def begin_replace(self, sid, a, b, lead, tail):
         """The next take replaces the timeline from a to b and keeps everything after b.
         Nothing changes until that take starts, and the take is one Undo."""
