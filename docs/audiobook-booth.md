@@ -44,7 +44,9 @@ Same keys as the video booth (2026-12-04 keymap, 2026-12-13 flub):
 - **Whisper stays loaded** (the video booth's `whisper_worker.py` child), so the words for
   a take arrive in a few seconds; it loads when the booth opens, waits during a render
   ("finding your place once the render is done") and hands its memory back after 15
-  idle minutes. The take just stopped goes to the front of the queue.
+  idle minutes. The take just stopped goes to the front of the queue. Only one booth on the Mac
+  holds the model at a time (see video-booth-flub.md), so the first take after you worked in
+  another booth waits for it to load here.
 - `GET /api/readto?id=SID&t=T1,T2` gives, for each cut time, the passage index `p` and
   how many of its words were read before it, `w`; `words` is `transcript`, `pending`
   or `deferred`.

@@ -48,6 +48,9 @@ RENDER_LOCKFILE = "/tmp/explainer-render.lock"   # renderlock.LOCKFILE (shared, 
 DRIFT_TIMEOUT_S = 150            # hard cap on a drift transcription; a hung mlx_whisper must never hold this server's GIL
 WHISPER_RECYCLE = 40             # takes per whisper process before a fresh one (GPU state must not pile up)
 WHISPER_IDLE_S = 900             # an idle booth hands whisper's memory back after this long
+WHISPER_SLOTFILE = "/tmp/explainer-whisper.lock"   # one loaded model on this Mac: see _Whisper
+WHISPER_YIELD_IDLE_S = 2         # another booth wants the model: give it up after this long idle...
+WHISPER_YIELD_HELD_S = 60        # ...or, working through a backlog, after holding it this long
 
 
 def _resolve_tool(name):
@@ -90,10 +93,17 @@ class _Whisper:
     new child, and loading the model was most of the cost (44 s against 4.8 s warm, for a
     34 s take on a busy machine). Flub needs a take's word times in seconds, so the child now
     stays up. It is replaced every WHISPER_RECYCLE takes so GPU state cannot pile up, and
-    stop() hands its memory back (the booth calls it while a render runs and when idle)."""
+    stop() hands its memory back (the booth calls it while a render runs and when idle).
+
+    Only one child runs at a time on this Mac, whichever booth or test owns it: a loaded
+    model is 1.7-2.5 GB, and six booths opened together took the 16 GB iMac down
+    (2026-12-30). The owner holds a flock on WHISPER_SLOTFILE, which the OS drops if it
+    dies. A take waits for the slot, and marks WHISPER_SLOTFILE.want so the owner gives
+    it up between takes; a warm-up never waits, it is skipped."""
 
     def __init__(self):
         self.p, self.n, self.lock = None, 0, threading.Lock()
+        self.slot, self.since, self.last, self.stopping = None, 0.0, 0.0, False
         self.cmd = [sys.executable, str(Path(__file__).with_name("whisper_worker.py"))]
 
     def _start(self):
@@ -110,10 +120,66 @@ class _Whisper:
             except Exception:
                 pass
             self.p = None
+        if self.slot is not None:            # only once the child, and its memory, are gone
+            self.slot.close()
+            self.slot = None
 
     def stop(self):
-        with self.lock:
-            self._stop()
+        self.stopping = True                 # a take waiting for the slot holds the lock: let it go
+        try:
+            with self.lock:
+                self._stop()
+        finally:
+            self.stopping = False
+
+    def _take_slot(self, wait):
+        """Own the Mac's one model slot. False if it is taken and we do not wait, or stop() ran."""
+        slot, want = open(WHISPER_SLOTFILE, "a"), None
+        try:
+            while True:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if want is None or not _render_active():
+                        break
+                    fcntl.flock(slot, fcntl.LOCK_UN)     # a render began while we waited: it goes first
+                except BlockingIOError:
+                    pass
+                if not wait or self.stopping:
+                    slot.close()
+                    return False
+                if want is None:
+                    want = open(WHISPER_SLOTFILE + ".want", "a")
+                    fcntl.flock(want, fcntl.LOCK_SH)
+                time.sleep(0.25)
+        finally:
+            if want is not None:
+                want.close()
+        self.slot, self.since, self.last = slot, time.time(), time.time()
+        threading.Thread(target=self._yield_slot, args=(slot,), daemon=True).start()
+        return True
+
+    def _yield_slot(self, slot):
+        """While we own the slot: hand it over when idle, even if no take comes along."""
+        while True:
+            time.sleep(0.5)
+            with self.lock:                  # never in the middle of a take
+                if self.slot is not slot:
+                    return
+                self._yield_if_wanted()
+
+    def _yield_if_wanted(self):
+        """Give the slot up if another booth is waiting and we have had our turn. Lock held."""
+        now = time.time()
+        if self.slot is None or (now - self.last < WHISPER_YIELD_IDLE_S
+                                 and now - self.since < WHISPER_YIELD_HELD_S):
+            return
+        with open(WHISPER_SLOTFILE + ".want", "a") as want:
+            try:
+                fcntl.flock(want, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                self._stop()
+        time.sleep(1)                        # let the waiter (it looks every 0.25 s) in before our next take
 
     @property
     def up(self):
@@ -122,9 +188,19 @@ class _Whisper:
     def ask(self, req, timeout):
         import select
         with self.lock:
+            self._yield_if_wanted()
             if not self.up or self.n >= WHISPER_RECYCLE:
                 self._stop()
-                self._start()
+                # before the timeout starts: waiting for another booth is not a hang
+                if not self._take_slot(wait="warm" not in req):
+                    if "warm" in req:
+                        return {}
+                    raise RuntimeError("whisper was stopped while waiting for another booth")
+                try:
+                    self._start()
+                except BaseException:
+                    self._stop()
+                    raise
             self.n += 1
             self.p.stdin.write(json.dumps(req) + "\n")
             self.p.stdin.flush()
@@ -138,6 +214,7 @@ class _Whisper:
                 tail = self.err.read().decode(errors="replace").strip()[-200:]
                 self._stop()
                 raise RuntimeError(tail or "whisper exited")
+            self.last = time.time()
         out = json.loads(line)
         if "error" in out:
             raise RuntimeError(out["error"])
@@ -607,8 +684,8 @@ def run(proj, open_browser=True):
     def drift_worker():
         from .media.adlib import MODEL, _drift, save_transcript, take_sig   # shared thresholds + normalizer
         # load whisper now, so the first F of the session does not wait for it (not when a
-        # test has stubbed transcription out, and never during a render)
-        if _transcribe_isolated is _REAL_TRANSCRIBE and not _render_active():
+        # test has stubbed transcription out or turned the check off, and never during a render)
+        if drift_enabled and _transcribe_isolated is _REAL_TRANSCRIBE and not _render_active():
             try:
                 _warm_whisper(MODEL, DRIFT_TIMEOUT_S)
             except Exception as e:

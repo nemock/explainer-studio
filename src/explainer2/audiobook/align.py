@@ -17,6 +17,7 @@ It waits while a render holds the render lock and hands its memory back after 15
 import atexit
 import difflib
 import json
+import os
 import re
 import threading
 import time
@@ -213,11 +214,16 @@ class Aligner:
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.deferred = False
-        threading.Thread(target=self._run, daemon=True).start()
+        # the video booth's switch: no whisper in this booth (tests that need no words)
+        self.off = os.environ.get("EXPLAINER_BOOTH_NO_DRIFT", "") == "1"
+        if not self.off:
+            threading.Thread(target=self._run, daemon=True).start()
 
     def want(self, sid, segs, first=False):
         """Queue takes to transcribe. first=True puts them at the front: the take just
         stopped is the one a flub needs words for."""
+        if self.off:
+            return
         with self.lock:
             for s in segs:
                 job = (sid, s)

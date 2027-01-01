@@ -141,6 +141,13 @@ before the cut. Tick Approve take if it does say the card.
   protection: a take that outlasts its timeout gets the child killed and the next take starts a
   new one, and a crash is reported as that take's error. The child is replaced every 40 takes,
   and stopped during a render and after 15 idle minutes. Loaded, it holds about 2.3 GB.
+- **One model on the Mac at a time** (2027-01-01): six booths opened together by tests took the
+  16 GB iMac into critical memory pressure on 2026-12-30. Whichever booth has the model holds a
+  lock on `/tmp/explainer-whisper.lock`. A take in another booth waits for it; the holder hands
+  it over between takes, once idle for 2 s or after 60 s of back-to-back takes. Opening a booth
+  never waits: if the model is in use, the warm-up is skipped. Moving between booths costs one
+  model load on the next take (take to words measured at 48 to 53 s with two booths taking
+  turns). `EXPLAINER_BOOTH_NO_DRIFT=1` turns the model off in both booths, warm-up included.
 - `GET /pauses?seg=N` lists the cuts. `words` is `transcript` (each cut then has `char`, the
   offset in the card text where the unread words start), `pending`, `deferred` (a render is
   running) or `none` (no word times are coming: drift is off or failed). Asking moves the card to

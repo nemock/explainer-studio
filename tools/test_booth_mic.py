@@ -29,6 +29,15 @@ from explainer2.audiobook import booth as abooth         # noqa: E402
 from explainer2.project import Project                   # noqa: E402
 
 recorder._announce_finish = lambda *a: None
+WHISPER_STARTS = []              # no booth here may load the speech model (1.7-2.5 GB each)
+
+
+def _no_whisper(self):
+    WHISPER_STARTS.append(threading.current_thread().name)
+    raise RuntimeError("test_booth_mic must not load whisper")
+
+
+recorder._Whisper._start = _no_whisper
 SHOTS = Path(sys.argv[sys.argv.index("--shots") + 1]) if "--shots" in sys.argv else None
 
 IMAC = "iMac Microphone (Built-in)"
@@ -275,6 +284,8 @@ def main():
         html = urllib.request.urlopen(f"http://127.0.0.1:{dive}/").read().decode()
         assert "OpenAI says it proved Beal's conjecture: what that means" in html and "{{" not in html
         print("header line and tab names: ok")
+    assert not WHISPER_STARTS, f"a booth tried to load whisper {len(WHISPER_STARTS)} times"
+    print("no speech model loaded: ok")
     print("ALL OK")
 
 
