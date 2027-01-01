@@ -134,6 +134,10 @@ def run(root, open_browser=True):
                 if p == "/api/passage_cut":      # cut point to re-record from a passage's start
                     with lock:
                         return self._send(200, aligner.passage_cut(sid, int(self._q("p"))))
+                if p == "/api/missing":         # where words that aren't in the recording belong
+                    with lock:
+                        return self._send(200, aligner.missing(sid, int(self._q("p")), int(self._q("w0", 0)),
+                                                               int(self._q("w1", -1))))
                 if p == "/api/readto":
                     ts = [float(x) for x in (self._q("t") or "").split(",") if x]
                     with lock:
