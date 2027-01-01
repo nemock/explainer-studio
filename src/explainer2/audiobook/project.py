@@ -292,24 +292,73 @@ class Book:
         them, b in the pause after, and how much of each pause the new take keeps (lead and
         tail), so both joins keep the pauses of the original read."""
         dur = self.duration(sid)
-        if prev_end is None or t0 < 0.4:
+        if t0 < 0.4:
             a, gap = max(0.0, t0 - 0.3), 2 * min(t0, 0.3)
         else:
-            a, gap = (prev_end + t0) / 2, max(0.1, t0 - prev_end)
-            for c in self.pauses(sid, t0 + 0.4, window=30):
-                if prev_end - 0.3 <= c["t"] <= t0 + 0.1:
-                    a, gap = c["t"], c["len"]
-                    break
+            c = self.cut_before(sid, t0, prev_end)
+            a, gap = (c["t"], c["len"]) if c else (max(0.0, t0 - 0.2), 0.3)
         if next_start is None or t1 >= dur - 0.3:
             b, tail = dur, TAIL_S
         else:
-            b, gap2 = (t1 + next_start) / 2, max(0.1, next_start - t1)
-            for c in self.pauses(sid, next_start + 0.4, window=30):
-                if t1 - 0.1 <= c["t"] <= next_start + 0.1:
-                    b, gap2 = c["t"], c["len"]
-                    break
+            c = self.cut_after(sid, t1, next_start)
+            b, gap2 = (c["t"], c["len"]) if c else ((t1 + next_start) / 2, max(0.1, next_start - t1))
             tail = max(0.15, gap2 / 2)
         return {"a": round(a, 3), "b": round(b, 3), "lead": round(max(0.15, gap / 2), 3), "tail": round(tail, 3)}
+
+    # Whisper's word times are rough: a take's first word often reads 0.0 when the voice
+    # starts half a second later, and word ends land before a word's tail. So a cut is never
+    # taken from word times alone: it goes in the measured pause that touches the gap
+    # between the two words. The pauses are asked for from well past the word, because a
+    # pause still going at the time asked about is left out of pauses() (that is where a
+    # flub happened); asking from just past a word that whisper timed early dropped the
+    # right pause and took the one a sentence earlier (CH02-012, 2027-01-01).
+    def cut_before(self, sid, t, prev_end=None):
+        """A cut in the pause just before the word heard at t: {"t", "len", "kind"} or None.
+        prev_end is where the word before it ended, when known; the pause must reach past it."""
+        lo = (prev_end - 0.2) if prev_end is not None else t - 1.2
+        ok = [c for c in self.pauses(sid, t + 2.5, window=40) if c["start"] <= t + 0.35 and c["end"] >= lo]
+        if ok:
+            # the pause nearest the word among those starting before whisper's time for it. A
+            # pause starting after it is inside the passage: whisper timed the word late and
+            # the reader paused after it ("Lucent ... acted", CH02-006), or read on without a
+            # pause ("Great guy, smart, ...", CH02-010). Then the gap between the words is used.
+            before = [c for c in ok if c["start"] <= t]
+            if before:
+                c = max(before, key=lambda c: c["start"])
+                return {"t": c["t"], "len": c["len"], "kind": c["kind"]}
+        if prev_end is not None:
+            return self._quietest(sid, min(prev_end, t) - 0.2, max(prev_end, t) + 0.15)
+        return None
+
+    def _quietest(self, sid, lo, hi):
+        """No pause long enough between two words (the reader ran the sentences together):
+        cut at the quietest 60 ms between lo and hi, as measured, not where whisper put the gap."""
+        lo = max(0.0, lo)
+        x = self.read_range(sid, lo, hi)
+        f = frame_db(hum_filter(x))
+        if len(f) < 3:
+            return {"t": round((lo + hi) / 2, 3), "len": 0.1, "kind": "word gap"}
+        sm = np.convolve(f, np.ones(3) / 3, mode="same")
+        k = int(np.argmin(sm[1:-1])) + 1
+        a = z = k
+        while a > 0 and f[a - 1] <= sm[k] + 6:
+            a -= 1
+        while z < len(f) - 1 and f[z + 1] <= sm[k] + 6:
+            z += 1
+        return {"t": round(lo + (k + 0.5) * 0.02, 3), "len": round(max(0.1, (z - a + 1) * 0.02), 3), "kind": "word gap"}
+
+    def cut_after(self, sid, t, next_start=None):
+        """A cut in the pause just after the word that ends at t (see cut_before)."""
+        hi = (next_start + 0.2) if next_start is not None else t + 1.2
+        ok = [c for c in self.pauses(sid, (next_start or t) + 2.5, window=40) if c["end"] >= t - 0.35 and c["start"] <= hi]
+        if ok:
+            after = [c for c in ok if c["end"] >= t]       # mirror of cut_before
+            if after:
+                c = min(after, key=lambda c: c["start"])
+                return {"t": c["t"], "len": c["len"], "kind": c["kind"]}
+        if next_start is not None:
+            return self._quietest(sid, min(t, next_start) - 0.15, max(t, next_start) + 0.2)
+        return None
 
     def voice_span(self, sid, t0, t1, below=30.0, reach=0.5):
         """Widen t0..t1 (transcript word times) to the sound of the words: out while frames
@@ -498,7 +547,8 @@ class Book:
                 continue          # too short, still going at t (the flub itself), or the head
             keep = min(ln, MAX_JOIN_PAUSE)
             out.append({"t": round(start + keep / 2, 3), "len": round(keep, 3),
-                        "kind": "paragraph" if ln >= 0.7 else "sentence"})
+                        "kind": "paragraph" if ln >= 0.7 else "sentence",
+                        "start": round(start, 3), "end": round(start + ln, 3)})
         # drop pauses in the last 0.3 s: that is where the flub happened
         out = [c for c in out if c["t"] < t - 0.3]
         return sorted(out, key=lambda c: -c["t"])

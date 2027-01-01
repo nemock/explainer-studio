@@ -333,6 +333,167 @@ class Aligner:
         return {"status": "ok", **loc, **self.book.replace_cuts(sid, loc["t0"], loc["t1"],
                                                               loc["prev_end"], loc["next_start"])}
 
+    def passage_cut(self, sid, p):
+        """Where to cut to re-record from the start of passage p: in the pause before its
+        first word, never inside the passage before it. {"t", "len", "kind"}, t None if the
+        passage isn't in the recording."""
+        r = self.result(sid)
+        passages = self.book.section(sid)["passages"]
+        loc = locate_span(passages, r["words"], r["starts"], p, 0, 2, self.book.duration(sid))
+        t0 = loc["t0"] if loc else r["starts"].get(passages[p]["id"])
+        if t0 is None:
+            return {"t": None}
+        c = self.book.cut_before(sid, t0, loc["prev_end"] if loc else None) if t0 >= 0.4 else None
+        return c or {"t": round(max(0.0, t0 - 0.2), 3), "len": 0.4, "kind": "start"}
+
+    def missing(self, sid, p, w0=0, w1=None):
+        """Where script words w0..w1 of passage p belong when they aren't in the recording,
+        so a take of them never lands anywhere else. On 2027-01-01 the end of CH05-007 was
+        missing; a press of R on it saved the new take after the chapter's last line.
+
+        The span grows to the whole run of missing words around it, up to the nearest words
+        heard on either side, because that is what has to be read to fill the hole.
+        {"status": ...}:
+          "end"     - the recording stops right where the run starts: R carries on.
+          "gap"     - a, b, lead, tail are the cut that puts a take between the words on
+                      either side; `replaces` is any stray fragment heard in the hole (a
+                      false start), which the take replaces. t is where it goes.
+          "present" - the words are in the recording; re-record them as a sentence.
+          "pending" - the transcript isn't ready.
+          "unsure"  - no safe place. `why` says what didn't check out; the booth won't record.
+        "end" and "gap" carry the run: from [p, w] to [p, w] (inclusive, whitespace tokens),
+        its text, and the words heard just before (`after`) and after it (`before`)."""
+        r = self.result(sid)
+        if r["pending"]:
+            return {"status": "pending"}
+        passages = self.book.section(sid)["passages"]
+        if not (0 <= p < len(passages)):
+            return {"status": "unsure", "why": "there is no such passage"}
+        ntok = lambda i: len(re.findall(r"\S+", passages[i]["text"]))
+        w1 = ntok(p) - 1 if w1 is None or w1 < 0 else min(w1, ntok(p) - 1)
+        dur = self.book.duration(sid)
+        words, starts = r["words"], r["starts"]
+        if dur < 0.3 or not words:
+            if p == 0 and w0 == 0 and dur < 0.3:
+                return {"status": "end", "from": [0, 0], "to": [0, w1], "text": "", "after": "", "before": ""}
+            return {"status": "unsure", "why": "the transcript heard no words in this section"}
+        # the window: from the nearest passage before it that has a start to the nearest after
+        rec = [i for i, x in enumerate(passages) if starts.get(x["id"]) is not None and starts[x["id"]] < dur]
+        q = max([i for i in rec if i < p], default=0)
+        n = min([i for i in rec if i > p], default=len(passages) - 1)
+        lo, hi = q, n + 1
+        script = script_tokens(passages, lo, hi)
+        ta = starts.get(passages[lo]["id"])
+        tb = starts.get(passages[hi]["id"]) if hi < len(passages) else None
+        heard = [h for h in heard_timed(words)
+                 if (ta is None or h[2] >= ta - 5) and (tb is None or h[1] <= tb + 5)]
+        if not heard:
+            return {"status": "unsure", "why": "the transcript heard nothing near it"}
+        sm = difflib.SequenceMatcher(None, [s[0] for s in script], [h[0] for h in heard], autojunk=False)
+        m = {}
+        for blk in sm.get_matching_blocks():
+            if blk.size >= 2:
+                for k in range(blk.size):
+                    m[blk.a + k] = blk.b + k
+        # a false start: two or three words heard, then the reading broke off ("If you're...",
+        # CH05-007). A match that short, with the script unheard for 4 words on one side of it,
+        # is the fragment, not the reading: it goes in with the hole, and the take replaces it.
+        for blk in sm.get_matching_blocks():
+            if 2 <= blk.size <= 3:
+                right = all(k not in m for k in range(blk.a + blk.size, min(len(script), blk.a + blk.size + 4)))
+                left = all(k not in m for k in range(max(0, blk.a - 4), blk.a))
+                if (right and blk.a + blk.size + 4 <= len(script)) or (left and blk.a >= 4):
+                    for k in range(blk.size):
+                        m.pop(blk.a + k, None)
+        # ...or it is matched with the sentence before it: the script then jumps 4 or more
+        # words, or over the rest of that sentence. The words after the last full stop before the
+        # jump, if there are 1 to 3 of them, are the fragment.
+        raw = {(pi, ti): x.group() for pi in range(lo, hi) for ti, x in enumerate(re.finditer(r"\S+", passages[pi]["text"]))}
+        ends = lambda k: bool(re.search(r"[.!?…][\"'”’)\]]*$", raw[script[k][1:]]))
+        mk = sorted(m)
+        for i, k in enumerate(mk[:-1]):
+            skip = mk[i + 1] - k - 1        # script words not heard before the next match
+            if skip >= 4 or (skip >= 2 and ends(mk[i + 1] - 1)):   # or: the rest of a sentence
+                j = k
+                while j in m and not ends(j) and k - j < 4:
+                    j -= 1
+                if j in m and ends(j) and 1 <= len({script[x][1:] for x in range(j + 1, k + 1)}) <= 3:
+                    for x in range(j + 1, k + 1):
+                        m.pop(x, None)
+        tgt = [i for i, s in enumerate(script) if s[1] == p and w0 <= s[2] <= w1]
+        if not tgt:
+            return {"status": "unsure", "why": "I couldn't read those words in the script"}
+        hit = [k for k in tgt if k in m]
+        if hit:
+            return ({"status": "present"} if len(hit) * 2 >= len(tgt)
+                    else {"status": "unsure", "why": "some of those words seem to be in the recording and some not"})
+        pk = max([k for k in m if k < tgt[0]], default=None)      # last word heard before it
+        nk = min([k for k in m if k > tgt[-1]], default=None)     # first word heard after it
+        i0, i1 = (pk + 1 if pk is not None else 0), (nk - 1 if nk is not None else len(script) - 1)
+        # whisper drops a short word now and then ("I worked at..." heard as "worked at"). A run
+        # that holds a full stop is trimmed to whole sentences, so a dropped word next to the hole
+        # isn't read twice: up to 3 words before its first sentence and after its last.
+        se = [k for k in range(i0, i1 + 1) if ends(k)]
+        if se:
+            if i0 > 0 and not ends(i0 - 1) and len({script[x][1:] for x in range(i0, se[0] + 1)}) <= 3 and se[0] < i1:
+                i0 = se[0] + 1
+            if i1 < len(script) - 1 and not ends(i1) and len({script[x][1:] for x in range(se[-1] + 1, i1 + 1)}) <= 3:
+                i1 = se[-1]
+        run = (script[i0], script[i1])
+        spoken = lambda a, b: " ".join(m_.group() for pi in range(a[1], b[1] + 1)
+                                       for ti, m_ in enumerate(re.finditer(r"\S+", passages[pi]["text"]))
+                                       if (pi, ti) >= (a[1], a[2]) and (pi, ti) <= (b[1], b[2]))
+        text = spoken(run[0], run[1])
+        near = lambda a, b: " ".join(w[0].strip() for w in words if a <= (w[1] + w[2]) / 2 <= b)
+        out = {"from": [run[0][1], run[0][2]], "to": [run[1][1], run[1][2]], "text": text}
+        if pk is None:
+            return {"status": "unsure", "why": "it would go before the start of the recording", **out}
+        hp = m[pk]
+        pe = heard[hp][2]
+        out["after"] = " ".join(near(pe - 4, pe + 0.05).split()[-7:])
+        if nk is None:
+            # nothing in the script after it was heard: R carries on, if the recording stops there
+            if len(heard) - hp - 1 <= 2 and dur - pe < 6:
+                return {"status": "end", "before": "", **out}
+            return {"status": "unsure", "why": "the recording goes on past the words before it, with words I can't place", **out}
+        hn = m[nk]
+        ns = heard[hn][1]
+        out["before"] = " ".join(near(ns - 0.05, ns + 4).split()[:7])
+        stray = heard[hp + 1:hn]
+        if ns <= pe:
+            return {"status": "unsure", "why": "the words on either side of it overlap", **out}
+        if not stray:
+            c = self.book.cut_before(sid, ns, pe) or {"t": round((pe + ns) / 2, 3), "len": max(0.1, ns - pe)}
+            x, half = c["t"], max(0.3, c["len"] / 2)
+            if not (pe - 0.35 <= x <= ns + 0.35):
+                return {"status": "unsure", "why": "the pause between the words on either side isn't where I expect", **out}
+            return {"status": "gap", "t": round(x, 3), "a": round(max(0.0, x - 0.01), 3), "b": round(min(dur, x + 0.01), 3),
+                    "lead": round(half, 3), "tail": round(half, 3), "replaces": "", **out}
+        # a fragment in the hole (a false start): the take replaces it, cut like a sentence
+        if len(stray) > 8 or stray[-1][2] - stray[0][1] > 5:
+            return {"status": "unsure", "why": "there's more in that spot than a false start, and I can't tell what", **out}
+        c = self.book.replace_cuts(sid, stray[0][1], stray[-1][2], pe, ns)
+        if not (pe - 0.35 <= c["a"] < c["b"] <= ns + 0.35):
+            return {"status": "unsure", "why": "I can't find clean cuts around the stray words there", **out}
+        return {"status": "gap", "t": c["a"], **c,
+                "replaces": " ".join(w[0].strip() for w in words if c["a"] <= (w[1] + w[2]) / 2 <= c["b"]), **out}
+
+    def end_passage(self, sid):
+        """The passage to carry on in, from what the transcript heard at the end of the
+        recording: the passage of the last word heard, or the next one when that word ends
+        its passage. None while a take is still being transcribed."""
+        r = self.result(sid)
+        if r["pending"] or not r["words"]:
+            return None
+        passages = self.book.section(sid)["passages"]
+        pos = read_positions(passages, r["words"], r["starts"], [self.book.duration(sid)])
+        if not pos or pos[0]["p"] is None:
+            return None
+        p, w = pos[0]["p"], pos[0]["w"]
+        if w >= len(re.findall(r"\S+", passages[p]["text"])) and p + 1 < len(passages):
+            p += 1
+        return passages[p]["id"]
+
     def readto(self, sid, ts):
         """Read positions for cut times ts, and whether they can be trusted yet."""
         r = self.result(sid)

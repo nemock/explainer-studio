@@ -131,6 +131,13 @@ def run(root, open_browser=True):
                     with lock:
                         return self._send(200, aligner.locate(sid, int(self._q("p")), int(self._q("w0")),
                                                               int(self._q("w1"))))
+                if p == "/api/passage_cut":      # cut point to re-record from a passage's start
+                    with lock:
+                        return self._send(200, aligner.passage_cut(sid, int(self._q("p"))))
+                if p == "/api/missing":         # where words that aren't in the recording belong
+                    with lock:
+                        return self._send(200, aligner.missing(sid, int(self._q("p")), int(self._q("w0", 0)),
+                                                               int(self._q("w1", -1))))
                 if p == "/api/readto":
                     ts = [float(x) for x in (self._q("t") or "").split(",") if x]
                     with lock:
@@ -187,7 +194,12 @@ def run(root, open_browser=True):
                         return self._send(200, {"dur": book.duration(sid), "passage": first})
                     if p in ("/api/undo", "/api/redo"):
                         why = book.undo(sid) if p == "/api/undo" else book.redo(sid)
-                        rp = book.resume_passage(sid)
+                        # where the recording now ends, by the transcript; the passage a take
+                        # was tagged with only when the transcript isn't ready. Older takes have
+                        # no tag, and falling back to the first passage said "CH02-001" for a
+                        # recording that ended in CH02-011 (2027-01-01).
+                        rp = aligner.end_passage(sid)      # (this handler already holds the lock)
+                        rp = rp or book.resume_passage(sid) or book.state(sid).get("passage")
                         if why:
                             book.set_state(sid, passage=rp or book.section(sid)["passages"][0]["id"],
                                            qc=book.qc(sid))

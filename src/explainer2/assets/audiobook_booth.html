@@ -252,7 +252,7 @@ let aln = { starts:{}, words:[], pending:0 }, headT = null, alnTimer = null, chu
 let viewEnd = null, playTok = 0, playAt = null, srcs = [], waveBusy = false, curBar = null, markRects = [], wheelT = null;
 let ov = { dur:-1, peaks:[] };
 let readMap = new Map(), readStatus = 'none', readTimer = null, pickup = null, pkTick = null;   // flub: where you are in the script   // overview peaks, refetched after every edit
-let flags = [], sel = null, replacing = null, lastRep = null;   // review flags, a picked sentence, a sentence being re-recorded
+let flags = [], sel = null, replacing = null, lastRep = null, miss = null;   // miss: where picked words that aren't recorded go   // review flags, a picked sentence, a sentence being re-recorded
 let base = { t0:0, t1:0, peaks:[] }, livePk = [];   // waveform: server peaks + live peaks while recording
 
 const fmt = s => { s = Math.max(0, s); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
@@ -540,7 +540,7 @@ function cutHint(playIt = true) {
     <span class="tip"><kbd>R</kbd> plays 2.5 s, then records by itself · <kbd>←</kbd> <kbd>→</kbd> earlier / later cut · <kbd>Space</kbd> hear it again · <kbd>Esc</kbd> cancel</span>`;
   if (playIt) play(Math.max(0, c.t - 4), c.t).catch(() => {});
 }
-function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; chunkI = null; headT = null; curBar = null; sel = null; paintSel(); setPlayLbl(); }
+function hideChunk() { $('chunk').className = 'hidden'; $('chunk').innerHTML = ''; miss = null; chunkI = null; headT = null; curBar = null; sel = null; paintSel(); setPlayLbl(); }
 
 /* ================= chunks: where each passage starts in the recording ================= */
 async function loadAlign() {
@@ -556,13 +556,16 @@ async function loadAlign() {
 function showChunk(i) {
   if (mode !== 'idle') return;
   const p = sec.passages[i], t = aln.starts[p.id], box = $('chunk');
-  chunkI = i; curBar = 'chunk'; box.className = ''; sel = null; paintSel();
+  chunkI = i; curBar = 'chunk'; box.className = ''; sel = null; miss = null; paintSel();
   if (t == null || t >= tlDur) {
+    // not in the recording: the server works out where it goes (the end, or a gap between
+    // two recorded passages) or says it can't tell. R never records anywhere else: it used
+    // to carry on from the end for any passage, and a missing passage in the middle of
+    // CH05 landed after the chapter's last line (2027-01-01).
     headT = null;
-    box.innerHTML = (aln.pending
-      ? `<span>Finding where <b>${p.id}</b> starts in the recording…</span>`
-      : `<span><b>${p.id}</b> isn't in the recording yet.</span> <span class="tip">Read on to reach it, or use Undo / Start over.</span>`)
-      + `<button class="x" id="cX">Close</button>`;
+    box.innerHTML = `<span>Finding where <b>${p.id}</b> goes in the recording…</span><button class="x" id="cX">Close</button>`;
+    $('cX').onclick = () => { hideChunk(); drawWave(); drawOverview(); };
+    findMissing({ p: i, w0: 0, w1: -1, name: p.id }, () => chunkI === i && curBar === 'chunk');
   } else {
     headT = t; ensureVisible(t); setPlayLbl();
     box.innerHTML = `<span><b>${p.id}</b> starts at <b>${fmt(t)}</b> in the recording.</span>
@@ -583,12 +586,63 @@ async function recordFrom(i) {
     `This sets aside the ${fmt(tlDur - t)} recorded after the start of ${p.id}, plays a short lead-in, and starts recording. ` +
     `Nothing is deleted: Undo (U) brings it back. If you have already recorded the new take, press U twice: once for the new take, once for the rest.`, `Record from ${p.id}`);
   if (!ok) { say('Kept. Nothing changed.'); return; }
-  // cut in the pause just before the passage's first word, keeping that pause's length
-  const r = await api(`/api/pauses?id=${sec.id}&t=${t + 0.35}`);
-  const c = r.candidates.find(x => x.t <= t + 0.05) || { t: Math.max(0, t - 0.2), len: 0.4, kind: 'sentence' };
+  // cut in the measured pause just before the passage's first word, keeping its length
+  // (the server picks it; see Book.cut_before)
+  const r = await api(`/api/passage_cut?id=${sec.id}&p=${i}`);
+  const c = r.t != null ? r : { t: Math.max(0, t - 0.2), len: 0.4, kind: 'sentence' };
   hideChunk(); setPassage(i, false);
   cands = [c]; ci = 0;
   await punchIn();
+}
+/* ================= words that aren't in the recording ================= */
+// A picked passage or sentence that isn't in the recording goes exactly where it belongs:
+// at the end if the recording stops right before it, or into the gap between the words on
+// either side (replacing a false start there). If the server can't tell, R records nothing.
+const clip = (t, n) => { const w = t.split(/\s+/); return w.length <= n * 2 ? t : w.slice(0, n).join(' ') + ' … ' + w.slice(-n).join(' '); };
+async function findMissing(q, still, tries = 0) {
+  let g; try { g = await api(`/api/missing?id=${sec.id}&p=${q.p}&w0=${q.w0}&w1=${q.w1}`); } catch (e) { g = { status:'unsure', why:'the booth could not check' }; }
+  if (!still() || mode !== 'idle') return;
+  if (g.status === 'pending' && tries < 40) setTimeout(() => still() && findMissing(q, still, tries + 1), 3000);
+  showMissing(q, g);
+}
+function showMissing(q, g) {
+  const box = $('chunk'), keep = box.querySelector('.q');     // a sentence keeps its quote
+  miss = (g.status === 'gap' || g.status === 'end') ? { ...g, q } : null;
+  const words = g.text ? `<span class="q">“${esc(clip(g.text, 8))}”</span>` : '';
+  let body;
+  if (g.status === 'pending') body = `<span class="find">Finding where ${q.name === 'This sentence' ? 'this sentence' : `<b>${q.name}</b>`} goes in the recording…</span>`;
+  else if (g.status === 'end') body = `<span>The recording ends at <b>${fmt(tlDur)}</b>, right before ${q.name === 'This sentence' ? 'these words' : `<b>${q.name}</b>`}.</span>${words}
+      <button id="mRec" class="primary">● Record from the end <kbd>R</kbd></button>
+      <span class="tip">R carries on from the end. Read from “${esc(g.text.split(/\s+/).slice(0, 4).join(' '))}”.</span>`;
+  else if (g.status === 'gap') body = `<span><b>Missing from the recording.</b> It goes at <b>${fmt1(g.t)}</b>, after “…${esc(g.after)}” and before “${esc(g.before)}…”.</span>${words}
+      <button id="mPlay">▶ Hear the spot <kbd>Space</kbd></button>
+      <button id="mRec" class="primary">● Record it into place <kbd>R</kbd></button>
+      <span class="tip">Read from “${esc(g.text.split(/\s+/).slice(0, 4).join(' '))}” to “${esc(g.text.split(/\s+/).slice(-4).join(' '))}”.
+      ${g.replaces ? `It replaces the false start “${esc(g.replaces)}”. ` : ''}Everything after it stays. Undo (U) takes it out.</span>`;
+  else if (g.status === 'present') body = `<span class="find">These words seem to be in the recording already, so R won't record here. Click a sentence in it to re-record that sentence.</span>`;
+  else body = `<span class="find">I can't tell where this goes in the recording${g.why ? ` (${esc(g.why)})` : ''}, so R won't record it. Nothing changed.</span>`;
+  box.className = g.status === 'unsure' || g.status === 'present' ? 'flag' : '';
+  box.innerHTML = (q.name === 'This sentence' && keep ? keep.outerHTML : '') + body + '<button class="x" id="cX">Close</button>';
+  $('cX').onclick = () => { stopPlay(); hideChunk(); drawWave(); drawOverview(); };
+  if ($('mRec')) $('mRec').onclick = () => recordMissing();
+  if ($('mPlay')) $('mPlay').onclick = () => { if (player) stopPlay(); else play(Math.max(0, g.t - 4), Math.min(tlDur, g.t + 2.5)).catch(() => {}); };
+  if (g.status === 'gap') ensureVisible(g.t); else if (g.status === 'end') ensureVisible(tlDur);
+  drawWave(); drawOverview();
+}
+async function recordMissing() {
+  const m = miss;
+  if (!m || mode !== 'idle') return;
+  stopPlay();
+  if (m.status === 'end') { hideChunk(); viewEnd = null; setPassage(m.from[0], false); await startRec(); say('Recording on from the end.'); return; }
+  if (m.status !== 'gap') return;
+  // the run of missing words, as a sentence pick whose cuts insert instead of replace
+  const [p0, w0] = m.from, [p1, w1] = m.to;
+  const last = [...document.querySelectorAll('.passage')[p0].querySelectorAll('.w')].pop();
+  sel = { p: p0, w0, w1: p1 === p0 ? w1 : +last.dataset.i, flag: null, status: 'ok',
+          loc: { a: m.a, b: m.b, lead: m.lead, tail: m.tail, t0: m.t, t1: m.t },
+          gap: { html: '“' + esc(clip(m.text, 6)) + '”' } };
+  miss = null; paintSel();
+  await replaceSel();
 }
 /* ================= sentences and review flags ================= */
 // A click on a word picks its sentence (Shift-click takes in more). A yellow word is a
@@ -692,6 +746,8 @@ function showSel(playIt) {
       : f ? 'These words aren\'t in the recording now.' : 'This sentence isn\'t in the recording yet.'}</span>${f ? '<button id="fOk">✓ Clear it</button>' : ''}`;
   box.innerHTML = head + body + '<button class="x" id="cX">Close</button>';
   if ($('sPlay')) { $('sPlay').onclick = () => playSel(); $('sRec').onclick = () => replaceSel(); }
+  miss = null;
+  if (!s.loc && s.status === 'notfound' && !f) findMissing({ p: s.p, w0: s.w0, w1: s.w1, name: 'This sentence' }, () => sel === s && !s.loc);
   if ($('fOk')) $('fOk').onclick = () => clearFlag(f.id);
   $('cX').onclick = () => { stopPlay(); hideChunk(); drawWave(); drawOverview(); };
   if (s.loc) ensureVisible(f && f.t0 != null ? f.t0 : s.loc.t0);
@@ -719,12 +775,12 @@ async function replaceSel() {
   stopPlay();
   const L = s.loc;
   await api(`/api/replace?id=${sec.id}`, { method:'POST', body: JSON.stringify({ a:L.a, b:L.b, lead:L.lead, tail:L.tail }) });
-  replacing = { sel: s, a: L.a, b: L.b, html: selHtml(s) };
+  replacing = { sel: s, a: L.a, b: L.b, html: s.gap ? s.gap.html : selHtml(s) };
   setMode('preroll'); showReplacing(); await ensureVisible(L.a); drawWave();
-  say('Pre-roll… then read the sentence.');
+  say(s.gap ? 'Pre-roll… then read the missing words.' : 'Pre-roll… then read the sentence.');
   await play(Math.max(0, L.a - 2.5), L.a, async () => {
     if (mode !== 'preroll' || !replacing) return;
-    await startRec(); say('Recording the sentence. R or Space stops.'); loadWave();
+    await startRec(); say(s.gap ? 'Recording the missing words. R or Space stops.' : 'Recording the sentence. R or Space stops.'); loadWave();
     showReplacing(); pkTick = setInterval(() => { const k = $('pkClock'); if (k) k.textContent = fmt1(liveSecs); }, 200);
   });
 }
@@ -761,23 +817,23 @@ async function tryAgain() {
 }
 function replaced(rp, take) {
   loadFlags();
-  if (!take) { hideChunk(); say('Nothing was said, so the old sentence is still there.'); return; }
+  if (!take) { hideChunk(); say(rp.sel.gap ? 'Nothing was said, so nothing changed.' : 'Nothing was said, so the old sentence is still there.'); return; }
   sel = rp.sel; paintSel();
   lastRep = { rp, t0: Math.max(0, take.start - 2.5), t1: Math.min(tlDur, take.start + take.len + 1.5) };
   curBar = 'replaced'; chunkI = null; headT = null; setPlayLbl();
   const f = rp.sel.flag, box = $('chunk'); box.className = '';
-  box.innerHTML = `<span><b>Sentence replaced.</b></span><span class="q">${rp.html}</span>
+  box.innerHTML = `<span><b>${rp.sel.gap ? 'Recorded into its place.' : 'Sentence replaced.'}</b></span><span class="q">${rp.html}</span>
     <button id="rpPlay">▶ Hear it in place <kbd>Space</kbd></button>
     ${f ? '<button id="fOk" class="good">✓ Sounds fine now</button>' : ''}
     <button id="rpAgain">● Try it again <kbd>R</kbd></button>
-    <span class="tip"><kbd>U</kbd> puts the old one back.</span>
+    <span class="tip"><kbd>U</kbd> ${rp.sel.gap ? 'takes it out again' : 'puts the old one back'}.</span>
     <button class="x" id="cX">Close</button>`;
   $('rpPlay').onclick = () => { if (player) stopPlay(); else play(lastRep.t0, lastRep.t1).catch(() => {}); };
   $('rpAgain').onclick = () => tryAgain();
   if ($('fOk')) $('fOk').onclick = () => clearFlag(f.id);
   $('cX').onclick = () => { stopPlay(); hideChunk(); drawWave(); drawOverview(); };
   ensureVisible(take.start);
-  say('Sentence replaced. Space plays it with the sentences around it.');
+  say(rp.sel.gap ? 'Recorded into its place. Space plays it with the words around it.' : 'Sentence replaced. Space plays it with the sentences around it.');
 }
 
 /* ================= cursor: click the waveform, play or record from there ================= */
@@ -794,7 +850,7 @@ function ensureVisible(t) {
 }
 function showCursor(t, quiet = false) {
   if (mode !== 'idle' || !sec) return;
-  headT = t; chunkI = null; curBar = 'cursor'; sel = null; paintSel(); setPlayLbl();
+  headT = t; chunkI = null; curBar = 'cursor'; sel = null; miss = null; paintSel(); setPlayLbl();
   const k = passageAt(t), wb = wordsBefore(t, 8), box = $('chunk'), atEnd = t >= tlDur - 0.3;
   if (!quiet) { ensureVisible(t); if (k >= 0 && k !== curP) setPassage(k, true); }
   box.className = '';
@@ -817,7 +873,8 @@ async function recordFromCursor() {
   if (t >= tlDur - 0.3) { hideChunk(); viewEnd = null; await startRec(); say('Recording on from the end.'); return; }
   if (t < 0.5) { $('restartBtn').onclick(); return; }
   // cut in the pause at or just before the cursor, so the cut never lands mid-word
-  const r = await api(`/api/pauses?id=${sec.id}&t=${Math.min(tlDur, t + 0.6)}`);
+  // asked from well past the cursor: a pause still going at the time asked about is left out
+  const r = await api(`/api/pauses?id=${sec.id}&t=${Math.min(tlDur, t + 2.5)}`);
   let c = r.candidates.find(x => x.t <= t + 0.3), note = '';
   if (!c || t - c.t > 1.5) {
     // no real pause close by: cut in the gap between the two words nearest the cursor
@@ -1132,6 +1189,7 @@ document.addEventListener('keydown', async e => {
       if (mode === 'recording') await stopRec();
       else if (mode === 'cut') play(Math.max(0, cands[ci].t - 4), cands[ci].t);
       else if (mode === 'idle' && (curBar === 'sentence' || curBar === 'flag') && sel && sel.loc) playSel();
+      else if (mode === 'idle' && miss && miss.status === 'gap') { if (player) stopPlay(); else play(Math.max(0, miss.t - 4), Math.min(tlDur, miss.t + 2.5)).catch(() => {}); }
       else if (mode === 'idle' && curBar === 'replaced' && lastRep) { if (player) stopPlay(); else play(lastRep.t0, lastRep.t1).catch(() => {}); }
       else if (mode === 'idle') togglePlay(); }
     // R: record. Stops a take in progress; punches in from a chosen flub cut; asks first
@@ -1142,8 +1200,10 @@ document.addEventListener('keydown', async e => {
       else if (mode === 'idle') {
         if ((curBar === 'sentence' || curBar === 'flag') && sel && sel.loc) await replaceSel();
         else if (curBar === 'replaced' && lastRep) await tryAgain();
+        else if (miss) await recordMissing();
         else if (chunkI != null && headT != null) await recordFrom(chunkI);
         else if (curBar === 'cursor' && headT != null) await recordFromCursor();
+        else if (curBar) say('R won\'t record here: the note above says why. Nothing changed.');
         else { stopPlay(); await startRec(); }
       } }
     else if (lk === 'f') { e.preventDefault(); if (replacing) { if (mode === 'recording') await retakeSentence(); } else await flub(); }
