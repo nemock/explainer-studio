@@ -100,7 +100,11 @@ from explainer2 import boothwindow  # noqa: E402  (stdlib only; runs under syste
 WORKSPACE = Path("/Volumes/Casima/claudeCode")
 BASE_PORT = 8765
 NUM_PORTS = 30                                    # booth port pool: 8765..8794
-ALL_PORTS = range(BASE_PORT, BASE_PORT + NUM_PORTS)
+# macOS AirDrop receives on TCP 8770. Anything listening there, even on 127.0.0.1
+# only, makes AirDrop's receiver fail with "Address already in use" (2026-12-24).
+RESERVED_PORTS = {8770}
+ALL_PORTS = [p for p in range(BASE_PORT, BASE_PORT + NUM_PORTS)
+             if p not in RESERVED_PORTS]
 LOG = Path("/tmp/explainer-booth.log")
 
 # Per-routine "home" port so each routine's booth keeps its own origin. Two goals:
@@ -119,7 +123,7 @@ FAMILY_HOME = {
     "Who Signs The Check":    8767,
     "The Teardown":           8768,
     "Failure Modes Friday":   8769,
-    "ig_carousel":            8770,   # daily founder tip AND daily beats both write here
+    "ig_carousel":            8774,   # daily founder tip; was 8770, AirDrop's port
     "explainer-content":      8771,   # explainer2 deep dives / studio
     "ISO_14971_Masterclass":  8772,
     "waveform-studio":        8773,
