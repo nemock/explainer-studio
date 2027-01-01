@@ -65,7 +65,31 @@ def check(cond, msg):
         raise SystemExit("FAIL: " + msg)
 
 
+def reworded():
+    """Passage starts when the opening was not read word for word."""
+    script = ["Finishing is not one big heroic moment. That is what finishing looks like most of the time.",
+              "You don’t build a real company in highlight reels. You build it in the in-between.",
+              "The original pitch deck? A disaster. Total eye chart. You build it in the open most of the time.",
+              "The product still had potential. That made it worse."]
+    ps = [{"id": str(i), "text": t} for i, t in enumerate(script)]
+    def starts(*said):                   # one word a second
+        return list(passage_starts(ps, [[w, float(i), i + 0.8] for i, w in enumerate(" ".join(said).split())]).values())
+    n = len(script[0].split())
+    added, dropped = "You don't need to build a real company in highlight reels.", "The product had potential, and that made it worse."
+    changed = "Your original pitch deck? A disaster. Total eye chart."
+    check(starts(script[0], added) == [0, n, None, None], f"words added: {starts(script[0], added)}")
+    check(starts(script[0]) == [0, None, None, None], "a passage not read yet was found")
+    check(starts(script[0], "You don't need") == [0, None, None, None], "three words are not a passage")
+    got = starts(script[0], added, changed, dropped)
+    a = n + len(added.split())
+    check(got == [0, n, a, a + len(changed.split())], f"added, changed, dropped: {got}")
+    check(starts(script[0], added, dropped)[2] is None, "a skipped passage was found")
+    check(starts(*script)[1] == n, "word for word")
+    print("reworded openings: ok")
+
+
 def main():
+    reworded()
     tmp = Path(tempfile.mkdtemp(prefix="abook_fix_"))
     script = {"title": "T", "sections": [{"id": "S1", "title": "S1", "passages": [
         {"id": "S1-001", "text": TEXT[0], "words": 9}, {"id": "S1-002", "text": TEXT[1], "words": 6}]}]}

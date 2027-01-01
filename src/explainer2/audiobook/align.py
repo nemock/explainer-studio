@@ -178,7 +178,8 @@ def timeline_words(book, sid):
 
 
 def passage_starts(passages, words, look=600):
-    """{passage_id: timeline seconds or None}, matching each passage's opening words in order."""
+    """{passage_id: timeline seconds or None}, matching each passage's opening words in order.
+    A passage whose opening was not read word for word gets a second, looser look."""
     toks = [norm(w[0]) for w in words]
     starts, cur = {}, 0
     for p in passages:
@@ -200,6 +201,41 @@ def passage_starts(passages, words, look=600):
             cur = best_k + 1
         else:
             starts[p["id"]] = None
+    return _reworded_starts(passages, words, starts)
+
+
+def _reworded_starts(passages, words, starts, opening=10, need=4):
+    """Fill in passages that were read with a word added, dropped or changed near the start:
+    "You don't need to build a real company" for "You don't build a real company"
+    (2027-01-01, the booth said that passage was not recorded). At least `need` of the first
+    `opening` words must be heard, in runs of two or more and close together, between the
+    passages found on either side. Anything less stays None: not read yet."""
+    if all(t is not None for t in starts.values()):
+        return starts
+    heard = heard_timed(words)
+    for i, p in enumerate(passages):
+        if starts[p["id"]] is not None:
+            continue
+        lo = max((starts[q["id"]] for q in passages[:i] if starts[q["id"]] is not None), default=-1)
+        hi = min((starts[q["id"]] for q in passages[i + 1:] if starts[q["id"]] is not None), default=1e9)
+        said = [h for h in heard if lo < h[1] < hi]
+        # with the passage before it, so that one's words are not taken for this one's
+        script = script_tokens(passages, max(0, i - 1), i + 1)
+        first = next((k for k, x in enumerate(script) if x[1] == i), None)
+        if first is None or not said:
+            continue
+        sm = difflib.SequenceMatcher(None, [x[0] for x in script], [h[0] for h in said], autojunk=False)
+        at = {b.a + k: b.b + k for b in sm.get_matching_blocks() if b.size >= 2 for k in range(b.size)}
+        hit = [k for k in range(first, min(len(script), first + opening)) if k in at]
+        if len(hit) < min(need, len(script) - first) or at[hit[-1]] - at[hit[0]] > opening + 5:
+            continue
+        # the very first words misread: step back over them, not into the passage before
+        j, used = at[hit[0]], set(at.values())
+        for _ in range(hit[0] - first):
+            if j == 0 or j - 1 in used:
+                break
+            j -= 1
+        starts[p["id"]] = said[j][1]
     return starts
 
 
