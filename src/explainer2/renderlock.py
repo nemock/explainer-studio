@@ -32,14 +32,14 @@ Two concerns, two mechanisms:
    the lock was never wired into.
 
    So after taking the flock we also wait for any VIDEO ENCODE running outside
-   our session to finish. **This is deliberately not the check that was removed
+   our process tree to finish. **This is deliberately not the check that was removed
    on 2026-06-21** (see below): that one matched `chrome-headless-shell`, which
    an idle MCP browser also has, so a parked LinkedIn/patchright session looked
    identical to a render and deadlocked the queue. This one matches an ffmpeg
-   command line that names a video ENCODER (h264_videotoolbox, libx264, …),
+   process whose command line names a video ENCODER (h264_videotoolbox, libx264, …),
    which only exists while an encode is actually running and which no idle
-   browser has. Own-session encodes are excluded by session id, so our own mux
-   never blocks us.
+   browser has. Encodes descended from us are excluded by parent link, so our
+   own mux never blocks us.
 
    Both named projects have since been wired in: waveform-studio and daily_beats
    vendor this module verbatim and route their encodes through it, and as of
@@ -237,38 +237,41 @@ FOREIGN_MAX_WAIT_SECS = int(os.environ.get("EXPLAINER_FOREIGN_ENCODE_MAX_WAIT", 
 
 
 def foreign_encodes():
-    """Video encodes running OUTSIDE this process's session.
+    """Video encodes running outside this process's own tree, as [(pid, command)].
 
-    Own-session processes are excluded, so our own render/mux never blocks us:
-    `launch_detached` starts the render with start_new_session=True, and every
-    ffmpeg it spawns inherits that session id.
+    Two tests, both needed (2026-12-28). The process must BE ffmpeg, not merely
+    mention an encoder: `explainer2 submit -- ffmpeg ... libx264` puts the encoder's
+    name in the command line of the submitter, the job's python wrapper and its
+    caffeinate, and a job that counted those waited on itself. And it must not
+    descend from us. Parent links rather than sessions: childproc gives each heavy
+    child its own session, and macOS `ps` has no `sid` keyword, so the session test
+    that used to be here never matched anything.
     """
     try:
-        out = subprocess.run(["ps", "-Ao", "pid=,sid=,command="],
+        out = subprocess.run(["ps", "-Ao", "pid=,ppid=,ucomm=,command="],
                              capture_output=True, text=True, timeout=30).stdout
     except Exception:
         return []          # never let a failed probe block a render
-    try:
-        mine = os.getsid(0)
-    except Exception:
-        mine = None
-    found = []
+    parent, encodes = {}, []
     for line in out.splitlines():
-        parts = line.strip().split(None, 2)
-        if len(parts) < 3:
+        parts = line.split(None, 3)
+        if len(parts) < 4:
             continue
-        pid, sid, cmd = parts
-        if not _ENCODER_RE.search(cmd):
-            continue
-        try:
-            if mine is not None and int(sid) == mine:
-                continue   # our own pipeline
-            if int(pid) == os.getpid():
-                continue
-        except ValueError:
-            pass
-        found.append((pid, cmd))
-    return found
+        pid, ppid, name, cmd = parts
+        parent[pid] = ppid
+        if name.startswith("ffmpeg") and _ENCODER_RE.search(cmd):
+            encodes.append((pid, cmd))
+
+    def ours(pid):
+        seen = set()
+        while pid in parent and pid not in seen:
+            if pid == str(os.getpid()):
+                return True
+            seen.add(pid)
+            pid = parent[pid]
+        return False
+
+    return [(pid, cmd) for pid, cmd in encodes if not ours(pid)]
 
 
 def _wait_for_foreign_encodes(log=print):
