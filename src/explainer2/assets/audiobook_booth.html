@@ -559,10 +559,20 @@ function showChunk(i) {
   chunkI = i; curBar = 'chunk'; box.className = ''; sel = null; paintSel();
   if (t == null || t >= tlDur) {
     headT = null;
+    // the passage right after the end of the recording: R carries on into it (2027-01-01:
+    // clicking it used to say only "isn't in the recording yet", with nothing to press)
+    const prev = i > 0 ? aln.starts[sec.passages[i - 1].id] : 0;
+    const next = !aln.pending && tlDur > 0 && prev != null && prev < tlDur;
+    if (next) ensureVisible(tlDur);
     box.innerHTML = (aln.pending
       ? `<span>Finding where <b>${p.id}</b> starts in the recording…</span>`
+      : next
+      ? `<span>The recording ends just before <b>${p.id}</b>, at <b>${fmt(tlDur)}</b>.</span>
+         <button id="cRec" class="primary">● Record ${p.id} <kbd>R</kbd></button>
+         <span class="tip">R carries on from the end. Space plays the last few seconds.</span>`
       : `<span><b>${p.id}</b> isn't in the recording yet.</span> <span class="tip">Read on to reach it, or use Undo / Start over.</span>`)
       + `<button class="x" id="cX">Close</button>`;
+    if (next) $('cRec').onclick = () => { stopPlay(); startRec(); };
   } else {
     headT = t; ensureVisible(t); setPlayLbl();
     box.innerHTML = `<span><b>${p.id}</b> starts at <b>${fmt(t)}</b> in the recording.</span>
@@ -583,9 +593,10 @@ async function recordFrom(i) {
     `This sets aside the ${fmt(tlDur - t)} recorded after the start of ${p.id}, plays a short lead-in, and starts recording. ` +
     `Nothing is deleted: Undo (U) brings it back. If you have already recorded the new take, press U twice: once for the new take, once for the rest.`, `Record from ${p.id}`);
   if (!ok) { say('Kept. Nothing changed.'); return; }
-  // cut in the pause just before the passage's first word, keeping that pause's length
-  const r = await api(`/api/pauses?id=${sec.id}&t=${t + 0.35}`);
-  const c = r.candidates.find(x => x.t <= t + 0.05) || { t: Math.max(0, t - 0.2), len: 0.4, kind: 'sentence' };
+  // cut in the measured pause just before the passage's first word, keeping its length
+  // (the server picks it; see Book.cut_before)
+  const r = await api(`/api/passage_cut?id=${sec.id}&p=${i}`);
+  const c = r.t != null ? r : { t: Math.max(0, t - 0.2), len: 0.4, kind: 'sentence' };
   hideChunk(); setPassage(i, false);
   cands = [c]; ci = 0;
   await punchIn();
@@ -817,7 +828,8 @@ async function recordFromCursor() {
   if (t >= tlDur - 0.3) { hideChunk(); viewEnd = null; await startRec(); say('Recording on from the end.'); return; }
   if (t < 0.5) { $('restartBtn').onclick(); return; }
   // cut in the pause at or just before the cursor, so the cut never lands mid-word
-  const r = await api(`/api/pauses?id=${sec.id}&t=${Math.min(tlDur, t + 0.6)}`);
+  // asked from well past the cursor: a pause still going at the time asked about is left out
+  const r = await api(`/api/pauses?id=${sec.id}&t=${Math.min(tlDur, t + 2.5)}`);
   let c = r.candidates.find(x => x.t <= t + 0.3), note = '';
   if (!c || t - c.t > 1.5) {
     // no real pause close by: cut in the gap between the two words nearest the cursor

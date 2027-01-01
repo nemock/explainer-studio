@@ -291,6 +291,35 @@ class Aligner:
         return {"status": "ok", **loc, **self.book.replace_cuts(sid, loc["t0"], loc["t1"],
                                                               loc["prev_end"], loc["next_start"])}
 
+    def passage_cut(self, sid, p):
+        """Where to cut to re-record from the start of passage p: in the pause before its
+        first word, never inside the passage before it. {"t", "len", "kind"}, t None if the
+        passage isn't in the recording."""
+        r = self.result(sid)
+        passages = self.book.section(sid)["passages"]
+        loc = locate_span(passages, r["words"], r["starts"], p, 0, 2, self.book.duration(sid))
+        t0 = loc["t0"] if loc else r["starts"].get(passages[p]["id"])
+        if t0 is None:
+            return {"t": None}
+        c = self.book.cut_before(sid, t0, loc["prev_end"] if loc else None) if t0 >= 0.4 else None
+        return c or {"t": round(max(0.0, t0 - 0.2), 3), "len": 0.4, "kind": "start"}
+
+    def end_passage(self, sid):
+        """The passage to carry on in, from what the transcript heard at the end of the
+        recording: the passage of the last word heard, or the next one when that word ends
+        its passage. None while a take is still being transcribed."""
+        r = self.result(sid)
+        if r["pending"] or not r["words"]:
+            return None
+        passages = self.book.section(sid)["passages"]
+        pos = read_positions(passages, r["words"], r["starts"], [self.book.duration(sid)])
+        if not pos or pos[0]["p"] is None:
+            return None
+        p, w = pos[0]["p"], pos[0]["w"]
+        if w >= len(re.findall(r"\S+", passages[p]["text"])) and p + 1 < len(passages):
+            p += 1
+        return passages[p]["id"]
+
     def readto(self, sid, ts):
         """Read positions for cut times ts, and whether they can be trusted yet."""
         r = self.result(sid)
