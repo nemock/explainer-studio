@@ -164,6 +164,17 @@ def _cmdline(pid):
                           capture_output=True, text=True).stdout.strip()
 
 
+def _recorded_path(cmd):
+    """The project path in a booth's command line, or None if `cmd` is not a booth.
+
+    `ps` prints the arguments joined by spaces with no quoting, so a project under
+    "The Teardown/" cannot be read back with split(): the path is everything after
+    `record`, minus the booth's own flags."""
+    m = re.search(r"\bexplainer2\.cli (?:book )?record(?: --(?:no-open|detach))* (\S.*?)"
+                  r"(?: --(?:no-open|detach))*$", cmd)
+    return m.group(1) if m else None
+
+
 def _proc_label(cmd):
     """A short human label for a command line, e.g. 'daily_beats/server.py'."""
     parts = cmd.split()
@@ -190,11 +201,9 @@ def _port_occupant(port):
         cmd = _cmdline(pid)
         if not cmd:
             continue
-        parts = cmd.split()
-        if "explainer2.cli" in parts and "record" in parts:
-            i = parts.index("record")
-            name = Path(parts[i + 1]).name if i + 1 < len(parts) else ""
-            return (True, f"another booth ({name})" if name else "another booth")
+        path = _recorded_path(cmd)
+        if path:
+            return (True, f"another booth ({Path(path).name})")
         if other is None:
             other = _proc_label(cmd)
     return (False, other) if other else None
@@ -209,14 +218,12 @@ def _booth_project(port):
     stale file points at whatever took the port next. Matching on the running command is
     the only way to be sure whose booth you are about to kill."""
     for pid in _pids_on_port(port):
-        parts = _cmdline(pid).split()
-        if "explainer2.cli" in parts and "record" in parts:
-            i = parts.index("record")
-            if i + 1 < len(parts):
-                try:
-                    return Path(parts[i + 1]).resolve()
-                except OSError:
-                    return None
+        path = _recorded_path(_cmdline(pid))
+        if path:
+            try:
+                return Path(path).resolve()
+            except OSError:
+                return None
     return None
 
 
