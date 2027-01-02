@@ -1416,6 +1416,8 @@ window.addEventListener('beforeunload', e => { if (mode === 'recording') { e.pre
   await home();
   if (location.hash === '#fireworks') fireworks();   // a preview: open the booth with #fireworks on the address
 })();
+// typing #fireworks onto an open booth changes only the hash, which reloads nothing
+window.addEventListener('hashchange', () => { if (location.hash === '#fireworks') fireworks(); });
 </script>
 </body>
 </html>
