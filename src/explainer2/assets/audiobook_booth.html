@@ -1344,11 +1344,57 @@ async function open(id) {
   say(tlDur ? `Resuming at ${fmt(tlDur)}. Press Space to hear where you stopped, R to record.` : 'Press R when ready.');
 }
 $('homeBtn').onclick = () => home();
+const DONE = ['recorded', 'reviewed', 'approved', 'mastered'];
 $('doneBtn').onclick = async () => {
-  if (mode === 'recording') await stopRec();
+  if (mode === 'recording') await stopRec();            // the take is stopped and saved before anything else
+  // the whole book is finished when this is the last section not yet done (Dave, 2027-01-01).
+  // Marking a section that was already done again, after a sentence fix, does not count.
+  const before = await api('/api/book');
+  const last = before.sections.every(s => s.id === sec.id ? !DONE.includes(s.state) : DONE.includes(s.state));
   await api(`/api/state?id=${sec.id}`, { method:'POST', body: JSON.stringify({ state:'recorded' }) });
-  home();
+  await home();
+  if (last) { say('That was the last section. The whole book is recorded. 🎉'); fireworks(); }
 };
+// a few silent fireworks from the bottom of the page; they never take a click or a key
+function fireworks(n = 3) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const cv = document.createElement('canvas');
+  cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:45';
+  document.body.appendChild(cv);
+  setTimeout(() => cv.remove(), 9000);                 // gone for sure, even if the tab was hidden mid-show
+  const g = cv.getContext('2d'), dpr = devicePixelRatio || 1;
+  const W = innerWidth, H = innerHeight;
+  cv.width = W * dpr; cv.height = H * dpr; g.scale(dpr, dpr);
+  const hues = [42, 190, 330, 120, 270], rockets = [], sparks = [];
+  for (let i = 0; i < n; i++) rockets.push({
+    x: W * (0.25 + 0.5 * (n > 1 ? i / (n - 1) : 0.5)) + (Math.random() - 0.5) * 60, y: H + 10,
+    vy: -(H * 0.018 + Math.random() * H * 0.004), wait: i * 28, hue: hues[(Math.random() * hues.length) | 0], top: H * (0.22 + Math.random() * 0.18) });
+  let f = 0;
+  (function frame() {
+    f++;
+    g.globalCompositeOperation = 'destination-out'; g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = 'lighter';
+    for (const r of rockets) {
+      if (r.done || f < r.wait) continue;
+      r.y += r.vy; r.vy *= 0.985;
+      g.fillStyle = `hsl(${r.hue} 100% 80%)`; g.beginPath(); g.arc(r.x, r.y, 2.2, 0, 7); g.fill();
+      if (r.y <= r.top || r.vy > -1.5) {
+        r.done = true;
+        for (let k = 0; k < 90; k++) {
+          const a = Math.random() * Math.PI * 2, v = 1.5 + Math.random() * 4.5;
+          sparks.push({ x: r.x, y: r.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 60 + Math.random() * 40, age: 0, hue: r.hue + (Math.random() - 0.5) * 30 });
+        }
+      }
+    }
+    for (const s of sparks) {
+      if (s.age++ > s.life) continue;
+      s.vx *= 0.97; s.vy = s.vy * 0.97 + 0.06; s.x += s.vx; s.y += s.vy;
+      g.fillStyle = `hsla(${s.hue} 100% 65% / ${1 - s.age / s.life})`; g.beginPath(); g.arc(s.x, s.y, 1.8, 0, 7); g.fill();
+    }
+    const busy = rockets.some(r => !r.done) || sparks.some(s => s.age <= s.life);
+    if (busy && f < 600) requestAnimationFrame(frame); else cv.remove();
+  })();
+}
 $('finishSession').onclick = async () => { await api('/api/done', { method:'POST' }); document.body.innerHTML = '<main><h2>Booth closed. Everything is saved.</h2></main>'; };
 
 function showRt(v) { $('rtOut').className = 'rtline ' + v.level; $('rtOut').textContent = `${v.note} · ${v.at}`; }
@@ -1368,6 +1414,7 @@ window.addEventListener('beforeunload', e => { if (mode === 'recording') { e.pre
   try { await mic(); } catch (e) { say('Microphone: ' + e.message); }
   setMode('idle'); requestAnimationFrame(drawMeter);
   await home();
+  if (location.hash === '#fireworks') fireworks();   // a preview: open the booth with #fireworks on the address
 })();
 </script>
 </body>
