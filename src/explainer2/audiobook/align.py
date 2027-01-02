@@ -107,13 +107,17 @@ def script_tokens(passages, lo, hi):
             for ti, m in enumerate(re.finditer(r"\S+", passages[pi]["text"])) for x in _norm(m.group())]
 
 
-def locate_span(passages, words, starts, p, w0, w1, end=None):
+def locate_span(passages, words, starts, p, w0, w1, end=None, extras=False):
     """Where script tokens w0..w1 of passage p are in the recording, from the transcript.
     Returns {"t0", "t1", "prev_end", "next_start"} in timeline seconds, or None.
 
     Words whisper heard wrongly (a flagged word usually is one) still locate: the span is
     held by the nearest matched words on either side, up to 4 words away. Matches of a
-    single word don't count, so a common word can't pull the span somewhere else."""
+    single word don't count, so a common word can't pull the span somewhere else.
+
+    extras=True (the audiobook booth's sentence and passage cuts) also takes in words he
+    said at either edge that aren't in the script: see _take_extra. The video booth and the
+    review flags call it without, and are unchanged."""
     if not (0 <= p < len(passages)):
         return None
     lo, hi = max(0, p - 1), min(len(passages), p + 2)
@@ -155,9 +159,60 @@ def locate_span(passages, words, starts, p, w0, w1, end=None):
             he, t1 = m[k] - 1, heard[m[k]][1]       # just before the next word heard right
     if t1 <= t0:
         return None
-    return {"t0": round(t0, 3), "t1": round(t1, 3),
-            "prev_end": round(heard[hs - 1][2], 3) if hs - 1 >= 0 else None,
-            "next_start": round(heard[he + 1][1], 3) if 0 <= he + 1 < len(heard) else None}
+    # words he said that aren't in the script, right at the sentence's edge: "Even if they
+    # don't match" for "If they don't match" (APPX, 2027-01-02). Left out of the cut, the
+    # stray word stayed in and the new take was read after it.
+    used = set(m.values())
+    extra = {}
+    if extras and first in m:
+        hs, t0, extra["before"] = _take_extra(heard, used, hs, -1, (first - 1) in m or first == 0)
+    if extras and last in m:
+        he, t1, extra["after"] = _take_extra(heard, used, he, +1, (last + 1) in m or last == len(script) - 1)
+    out = {"t0": round(t0, 3), "t1": round(t1, 3),
+           "prev_end": round(heard[hs - 1][2], 3) if hs - 1 >= 0 else None,
+           "next_start": round(heard[he + 1][1], 3) if 0 <= he + 1 < len(heard) else None}
+    for side, (took, left) in ((k, v) for k, v in extra.items() if v):
+        if took:
+            out[f"extra_{side}"] = took
+        if left:
+            out[f"left_{side}"] = left
+    return out
+
+
+EXTRA_WORDS, EXTRA_S = 4, 3.0
+
+
+def _take_extra(heard, used, edge, step, neighbour_ok):
+    """Heard words next to the span's edge (index `edge`, going `step`) that match no script
+    word. They are taken into the cut when they sit closer to this sentence than to the
+    one beside it, and stay when they clearly belong to that one. Returns (new edge index,
+    new time, (taken text, left text)). Only when the neighbouring script word was heard
+    (`neighbour_ok`), so a misheard script word is never mistaken for an extra one."""
+    t = heard[edge][1] if step < 0 else heard[edge][2]
+    j = edge + step       # after the loop: the nearest word of the sentence beside it
+    run = []
+    while 0 <= j < len(heard) and j not in used and len(run) <= EXTRA_WORDS:
+        run.append(j)
+        j += step
+    if not run or not neighbour_ok or len(run) > EXTRA_WORDS:
+        return edge, t, None
+    far = run[-1]                        # the extra word farthest from this sentence
+    span = abs(heard[far][1] - heard[edge][1]) if step < 0 else abs(heard[far][2] - heard[edge][2])
+    text = " ".join(heard[k][0] for k in sorted(run))
+    if span > EXTRA_S:
+        return edge, t, (None, text)
+    if step < 0:                         # gap to this sentence vs gap to the one before
+        near_gap = heard[edge][1] - heard[run[0]][2]
+        other_gap = heard[far][1] - heard[j][2] if j >= 0 else 9.0
+    else:
+        near_gap = heard[run[0]][1] - heard[edge][2]
+        other_gap = heard[j][1] - heard[far][2] if j < len(heard) else 9.0
+    # it goes with whichever sentence it is closer to, the same answer from either side;
+    # a tie (whisper often runs word times together) goes to the sentence after, since an
+    # extra "and" or "so" between sentences is usually how the next one was started
+    if other_gap < near_gap or (step > 0 and other_gap == near_gap):
+        return edge, t, (None, text)
+    return far, (heard[far][1] if step < 0 else heard[far][2]), (text, None)
 
 
 def norm(w):
@@ -350,7 +405,7 @@ class Aligner:
         them: {"status": "ok"|"pending"|"notfound", t0, t1, a, b, lead, tail}."""
         r = self.result(sid)
         dur = self.book.duration(sid)
-        loc = locate_span(self.book.section(sid)["passages"], r["words"], r["starts"], p, w0, w1, dur)
+        loc = locate_span(self.book.section(sid)["passages"], r["words"], r["starts"], p, w0, w1, dur, extras=True)
         if not loc or loc["t0"] >= dur:
             return {"status": "pending" if r["pending"] else "notfound"}
         return {"status": "ok", **loc, **self.book.replace_cuts(sid, loc["t0"], loc["t1"],
@@ -362,7 +417,7 @@ class Aligner:
         passage isn't in the recording."""
         r = self.result(sid)
         passages = self.book.section(sid)["passages"]
-        loc = locate_span(passages, r["words"], r["starts"], p, 0, 2, self.book.duration(sid))
+        loc = locate_span(passages, r["words"], r["starts"], p, 0, 2, self.book.duration(sid), extras=True)
         t0 = loc["t0"] if loc else r["starts"].get(passages[p]["id"])
         if t0 is None:
             return {"t": None}
