@@ -1367,19 +1367,22 @@ $('doneBtn').onclick = async () => {
   if (last) { say('That was the last section. The whole book is recorded. 🎉'); fireworks(); }
 };
 // a few silent fireworks from the bottom of the page; they never take a click or a key
-function fireworks(n = 3) {
+// ten rockets over about eight seconds (Dave, 2027-01-02: "it's got to go for a little bit longer")
+function fireworks(n = 10) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const cv = document.createElement('canvas');
   cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:45';
   document.body.appendChild(cv);
-  setTimeout(() => cv.remove(), 9000);                 // gone for sure, even if the tab was hidden mid-show
+  setTimeout(() => cv.remove(), 15000);                // gone for sure, even if the tab was hidden mid-show
   const g = cv.getContext('2d'), dpr = devicePixelRatio || 1;
   const W = innerWidth, H = innerHeight;
   cv.width = W * dpr; cv.height = H * dpr; g.scale(dpr, dpr);
   const hues = [42, 190, 330, 120, 270], rockets = [], sparks = [];
+  const lanes = [...Array(n).keys()].sort(() => Math.random() - 0.5);    // spread across the page, in no order
   for (let i = 0; i < n; i++) rockets.push({
-    x: W * (0.25 + 0.5 * (n > 1 ? i / (n - 1) : 0.5)) + (Math.random() - 0.5) * 60, y: H + 10,
-    vy: -(H * 0.018 + Math.random() * H * 0.004), wait: i * 28, hue: hues[(Math.random() * hues.length) | 0], top: H * (0.22 + Math.random() * 0.18) });
+    x: W * (0.12 + 0.76 * (n > 1 ? lanes[i] / (n - 1) : 0.5)) + (Math.random() - 0.5) * 40, y: H + 10,
+    vy: -(H * 0.018 + Math.random() * H * 0.004), wait: i * 30 + ((Math.random() * 14) | 0),
+    hue: hues[(Math.random() * hues.length) | 0], top: H * (0.15 + Math.random() * 0.25) });
   let f = 0;
   (function frame() {
     f++;
@@ -1403,7 +1406,7 @@ function fireworks(n = 3) {
       g.fillStyle = `hsla(${s.hue} 100% 65% / ${1 - s.age / s.life})`; g.beginPath(); g.arc(s.x, s.y, 1.8, 0, 7); g.fill();
     }
     const busy = rockets.some(r => !r.done) || sparks.some(s => s.age <= s.life);
-    if (busy && f < 600) requestAnimationFrame(frame); else cv.remove();
+    if (busy && f < 900) requestAnimationFrame(frame); else cv.remove();
   })();
 }
 $('finishSession').onclick = async () => { await api('/api/done', { method:'POST' }); document.body.innerHTML = '<main><h2>Booth closed. Everything is saved.</h2></main>'; };
