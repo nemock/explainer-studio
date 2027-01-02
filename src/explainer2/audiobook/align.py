@@ -25,7 +25,15 @@ from pathlib import Path
 
 ASR_TIMEOUT_S = 600
 IDLE_S = 900                 # hand whisper's memory back after this long with nothing to do
+STALE_S = 30                 # a take whose file stopped growing this long ago isn't recording
 _W = None
+
+
+def _mtime(p, default):
+    try:
+        return p.stat().st_mtime
+    except OSError:
+        return default
 
 
 def _whisper():
@@ -294,6 +302,7 @@ class Aligner:
             if _whisper().up and not self.queue and time.time() - idle > IDLE_S:
                 _whisper().stop()
                 warmed = False                # the next take loads it again
+            self._drop_stale()
             while True:
                 with self.lock:
                     # never compete with a take being recorded: wait until the mic is idle
@@ -314,6 +323,20 @@ class Aligner:
                     if job in self.queue:
                         self.queue.remove(job)
                 time.sleep(0.2)
+
+    def _drop_stale(self, quiet=STALE_S):
+        """A take whose file hasn't grown for `quiet` seconds isn't being recorded: its page
+        went away or lost track of it. Waiting on it blocked every transcript until a
+        restart (APPX, 2027-01-01), so stop waiting and transcribe it like a closed take."""
+        now = time.time()
+        with self.lock:
+            stale = [o for o in self.open
+                     if now - _mtime(self.book.sdir(o[0]) / f"{o[1]}.wav", now) > quiet]
+            for o in stale:
+                self.open.discard(o)
+        for sid, seg in stale:
+            print(f"[align] {sid}/{seg} was never stopped; transcribing it anyway", flush=True)
+            self.want(sid, [seg])
 
     def result(self, sid):
         words, missing = timeline_words(self.book, sid)
@@ -365,7 +388,9 @@ class Aligner:
         its text, and the words heard just before (`after`) and after it (`before`)."""
         r = self.result(sid)
         if r["pending"]:
-            return {"status": "pending"}
+            with self.lock:
+                rec = any(o[0] == sid for o in self.open)
+            return {"status": "pending", "takes": r["pending"], "recording": rec}
         passages = self.book.section(sid)["passages"]
         if not (0 <= p < len(passages)):
             return {"status": "unsure", "why": "there is no such passage"}

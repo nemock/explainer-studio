@@ -448,16 +448,23 @@ function showReport(q) {
 }
 
 /* ================= recording ================= */
+// one take at a time: two starts a second apart left the first take open for good, and the
+// booth then waited on it forever before finding anything (APPX, 2027-01-01)
+let starting = false;
 async function startRec() {
-  if (playAt) stopPlay();
-  viewEnd = null;
-  if (!micLive()) await mic();
-  if (!micLive()) { setMode('idle'); return; }      // the banner says why
-  if (ctx.state !== 'running') await ctx.resume();
-  if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
-  const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
-  seg = r.seg; pending = []; liveSecs = 0; livePk = []; if (!['cut', 'rec'].includes($('chunk').className)) hideChunk();
-  setMode('recording');
+  if (starting || mode === 'recording' || mode === 'saving') return;
+  starting = true;
+  try {
+    if (playAt) stopPlay();
+    viewEnd = null;
+    if (!micLive()) await mic();
+    if (!micLive()) { setMode('idle'); return; }      // the banner says why
+    if (ctx.state !== 'running') await ctx.resume();
+    if (ctx.sampleRate !== SR) return say('Cannot record: wrong sample rate.');
+    const r = await api(`/api/seg/start?id=${sec.id}&sr=${ctx.sampleRate}`, { method:'POST' });
+    seg = r.seg; pending = []; liveSecs = 0; livePk = []; if (!['cut', 'rec'].includes($('chunk').className)) hideChunk();
+    setMode('recording');
+  } finally { starting = false; }
 }
 async function stopRec() {
   if (mode !== 'recording') return;
@@ -602,7 +609,11 @@ const clip = (t, n) => { const w = t.split(/\s+/); return w.length <= n * 2 ? t 
 async function findMissing(q, still, tries = 0) {
   let g; try { g = await api(`/api/missing?id=${sec.id}&p=${q.p}&w0=${q.w0}&w1=${q.w1}`); } catch (e) { g = { status:'unsure', why:'the booth could not check' }; }
   if (!still() || mode !== 'idle') return;
-  if (g.status === 'pending' && tries < 40) setTimeout(() => still() && findMissing(q, still, tries + 1), 3000);
+  // wait up to a minute for the transcript, saying what for, then say so and stop
+  if (g.status === 'pending' && tries >= 20) g = { status:'unsure', why: g.recording
+    ? 'a take in this section never finished saving, so its words can\'t be read. Reload the page; if this stays, the booth needs a restart'
+    : 'the transcript of your latest takes still isn\'t ready. Click again in a minute; if this stays, the booth needs a restart' };
+  if (g.status === 'pending') setTimeout(() => still() && findMissing(q, still, tries + 1), 3000);
   showMissing(q, g);
 }
 function showMissing(q, g) {
@@ -610,7 +621,7 @@ function showMissing(q, g) {
   miss = (g.status === 'gap' || g.status === 'end') ? { ...g, q } : null;
   const words = g.text ? `<span class="q">“${esc(clip(g.text, 8))}”</span>` : '';
   let body;
-  if (g.status === 'pending') body = `<span class="find">Finding where ${q.name === 'This sentence' ? 'this sentence' : `<b>${q.name}</b>`} goes in the recording…</span>`;
+  if (g.status === 'pending') body = `<span class="find">Finding where ${q.name === 'This sentence' ? 'this sentence' : `<b>${q.name}</b>`} goes in the recording: ${g.recording ? 'waiting for a take to finish saving' : `waiting for the words of ${g.takes > 1 ? `your last ${g.takes} takes` : 'your last take'}`}…</span>`;
   else if (g.status === 'end') body = `<span>The recording ends at <b>${fmt(tlDur)}</b>, right before ${q.name === 'This sentence' ? 'these words' : `<b>${q.name}</b>`}.</span>${words}
       <button id="mRec" class="primary">● Record from the end <kbd>R</kbd></button>
       <span class="tip">R carries on from the end. Read from “${esc(g.text.split(/\s+/).slice(0, 4).join(' '))}”.</span>`;

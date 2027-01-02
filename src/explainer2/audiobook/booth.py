@@ -155,6 +155,13 @@ def run(root, open_browser=True):
                     return self._send(200, {"ok": True})
                 with lock:
                     if p == "/api/seg/start":
+                        # one take at a time: a take of this section still open never got
+                        # its stop (two starts a second apart, APPX 2027-01-01). Close it
+                        # the normal way, so it is trimmed, transcribed and not waited on.
+                        for s2, g2 in [o for o in aligner.open if o[0] == sid]:
+                            book.stop(sid, g2)
+                            aligner.open.discard((s2, g2))
+                            aligner.want(sid, [g2])
                         seg = book.new_segment(sid, int(self._q("sr", SR)))
                         aligner.open.add((sid, seg))
                         return self._send(200, {"seg": seg})
