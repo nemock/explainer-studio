@@ -939,7 +939,13 @@ def completion_prompt(show, proj):
         f'"needs_operator": true, "operator_action": "<what he must do, with booth '
         f'card numbers>" and "rerecord_cards": [<the 1-based booth card numbers>] to '
         f"publish_block.json. The watcher texts him and opens the booth with those "
-        f"cards marked. Use this for nothing else. A take Dave approved in the booth "
+        f"cards marked. Use this for nothing else. When the problem is in a sentence or "
+        f"two, ask for the sentence, not the card: quote it first in the reason, and turn "
+        f"the words yellow with `python3 {Path(__file__).resolve().parent / 'qa_marks.py'} "
+        f"{proj} add --card <n> --words \"<words from the card>\" --why \"<what is wrong>\"`. "
+        f"Run that command with only the project first: it lists earlier marks. Words he "
+        f"cleared are his ruling that they sound fine, so never block on them again; words "
+        f"he redid need a fresh listen. A take Dave approved in the booth "
         f"(work/take_approvals.json, whose sig matches the take on disk) is his ruling "
         f"that it says the card: never block it for what a transcript heard, and note "
         f"the approval in the README.\n"

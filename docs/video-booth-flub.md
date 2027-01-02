@@ -81,6 +81,23 @@ what it gets wrong on clean takes: numbers, contractions, homophones, spellings 
 small words swapped or dropped ("and", "the"). On the 3,698 transcribed cards on this Mac that
 is about one card in six. The drift chip still shows every difference.
 
+**QA marks** (`qamarks.py`, 2027-01-02). A QA run can turn words yellow too, so a booth reopened
+for a re-record shows where the problem is:
+
+```
+python3 tools/qa_marks.py <project_dir>      # every mark: open, cleared or redone
+python3 tools/qa_marks.py <project_dir> add --card 15 --words "exact words" --why "what is wrong"
+```
+
+The card shows "needs re-record" with the reason, Focus Mode opens on it, and a click on the
+words plays them with the reason above. "Sounds fine" (or Approve take) makes the mark
+`cleared`; reading those words again, by sentence, by flub or as a whole card, makes it
+`redone`. Marks live in `work/qa_marks.json`, keyed to the take: re-recording another part of
+the card keeps them, and Undo brings them back. Marking words he cleared on the same take is
+refused. A mark replaces the card-level reason from `--rerecord` or a publish block. After a
+flub with no word times the booth cannot tell which words were read again, so marks stay open.
+Test: `tools/test_booth_qa_marks.py`.
+
 **The length can change, and that is safe.** Cards are joined end to end and `align` rebuilds
 the slide times and captions from the audio, as after any re-record. Rendering without `align`
 is refused (`media/timelineguard.py`): the changed take no longer matches the timeline's stamp.
