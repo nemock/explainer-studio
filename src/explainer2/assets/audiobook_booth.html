@@ -752,6 +752,7 @@ function showSel(playIt) {
       <button id="sPlay">▶ Listen <kbd>Space</kbd></button>
       <button id="sRec" class="primary">● Re-record this sentence <kbd>R</kbd></button>
       ${f ? '<button id="fOk" class="good">✓ Sounds fine</button>' : ''}
+      ${extraNote(s.loc)}
       <span class="tip">${f ? '' : '<b>Shift</b>-click a word to take in the next sentence too. '}Re-recording keeps everything after it. Undo (U) puts the old one back.</span>`;
   else body = `<span class="q">${selHtml(s)}</span><span class="find">${s.status === 'pending' ? 'Finding it in the recording…'
       : f ? 'These words aren\'t in the recording now.' : 'This sentence isn\'t in the recording yet.'}</span>${f ? '<button id="fOk">✓ Clear it</button>' : ''}`;
@@ -764,6 +765,17 @@ function showSel(playIt) {
   if (s.loc) ensureVisible(f && f.t0 != null ? f.t0 : s.loc.t0);
   drawWave(); drawOverview();
   if (playIt && s.loc) playSel();
+}
+// words he said at the sentence's edge that aren't in the script: say which ones the
+// re-record replaces and which stay with the sentence beside it, so Listen can confirm it
+function extraNote(l) {
+  const q = w => `“${esc(w)}”`, bits = [];
+  if (l.extra_before) bits.push(`${q(l.extra_before)} just before it`);
+  if (l.extra_after) bits.push(`${q(l.extra_after)} just after it`);
+  const kept = [l.left_before && `${q(l.left_before)} before it`, l.left_after && `${q(l.left_after)} after it`].filter(Boolean);
+  if (!bits.length && !kept.length) return '';
+  return `<span class="tip">${bits.length ? `Also replaces ${bits.join(' and ')}, said but not in the script. ` : ''}` +
+    `${kept.length ? `${kept.join(' and ')} ${kept.length > 1 ? 'are' : 'is'} not in the script and stays with the sentence beside it. ` : ''}Listen (Space) to check.</span>`;
 }
 // a flag plays 3 s before the word to 1.5 s after; a sentence plays from just before it
 function playSel() {
