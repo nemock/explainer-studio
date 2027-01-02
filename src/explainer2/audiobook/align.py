@@ -115,9 +115,9 @@ def locate_span(passages, words, starts, p, w0, w1, end=None, extras=False):
     held by the nearest matched words on either side, up to 4 words away. Matches of a
     single word don't count, so a common word can't pull the span somewhere else.
 
-    extras=True (the audiobook booth's sentence and passage cuts) also takes in words he
-    said at either edge that aren't in the script: see _take_extra. The video booth and the
-    review flags call it without, and are unchanged."""
+    extras=True (the audiobook booth's sentence and passage cuts, the video booth's sentence
+    cut) also takes in words he said at either edge that aren't in the script: see
+    _take_extra. The review flags call it without."""
     if not (0 <= p < len(passages)):
         return None
     lo, hi = max(0, p - 1), min(len(passages), p + 2)

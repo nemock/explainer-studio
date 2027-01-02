@@ -2,8 +2,8 @@
 
 2027-01-02, Appendix: he said "Even if they don't match, that gap will grow." for "If they
 don't match...". The cut started at "If", so a re-record left "Even" in front of the new take.
-Now the extra word goes with the sentence it sits closer to, never with both, and the video
-booth's call (extras off) is unchanged.
+Now the extra word goes with the sentence it sits closer to, never with both, and a call
+without extras is unchanged.
 
 Run: PYTHONPATH=src python3 tools/test_booth_sentence_extra.py
 """
@@ -57,7 +57,7 @@ def main():
     # 4. nothing extra: no change
     _, a, b, plain = spans([ONE[0].split(), ONE[1].split()] + rest)
     t.check(b == plain, f"clean read changed: {b} vs {plain}")
-    print("PASS: extra words at a sentence's edge go into its cut, once, and only in the audiobook booth")
+    print("PASS: extra words at a sentence's edge go into its cut, once")
 
 
 if __name__ == "__main__":

@@ -416,7 +416,18 @@ body line).
   the operator which and relaunch the booth with those cards marked:
   `launch_booth.py --rerecord <card>[,<card>] --why "<what the take missed>" <project_dir>`
   (booth card numbers, card = segment id + 1). A note on the card is not a marker: before
-  `--rerecord` (2026-11-27) the booth showed red only on cards whose text had changed. A possible slip
+  `--rerecord` (2026-11-27) the booth showed red only on cards whose text had changed.
+  **Ask for a sentence, not a card** (2027-01-02). If the problem is inside one or two
+  sentences, don't ask him to re-read the whole card. Give the card number, quote the
+  sentence, and say what is wrong with it. Turn the words yellow, then launch the booth
+  without `--rerecord` (the mark flags the card and shows your reason on it):
+  `tools/qa_marks.py <project_dir> add --card <n> --words "<words from the card>" --why "<what is wrong>"`.
+  He clicks the yellow words in Focus Mode to hear them and presses R to redo that sentence.
+  Ask for the whole card only when most of it is wrong, missing or damaged. Before you flag
+  anything, and after he finishes, run `tools/qa_marks.py <project_dir>`: `cleared` means he
+  listened and it sounds fine, so never raise it again for that take; `redone` means he read
+  it again, so check the new reading. Yellow words you did not mark are the booth's own
+  questions, not errors. A possible slip
   inside a complete take ("David" for "Donald") goes to him as a question with the
   card and the transcript, never as an instruction to re-record. Fix any real
   drift BY HAND (edit the segment, re-run narrate+align) — **do NOT use

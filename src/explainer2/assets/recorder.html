@@ -170,7 +170,7 @@
   /* words a cut keeps; the blue matches the kept part of the waveform. No padding: nothing reflows */
   .read { background:rgba(58,143,176,.30); color:#B9CBD8; border-radius:4px;
     -webkit-box-decoration-break:clone; box-decoration-break:clone; }
-  /* yellow: the transcript heard something else, worth a listen. blue: the picked sentence.
+  /* yellow: the transcript heard something else or QA marked it. blue: the picked sentence.
      Same look as the audiobook booth; no padding, so nothing reflows */
   #fText .w { cursor:pointer; }
   .w.flag { background:#4A3608; color:#FFD36B; border-radius:4px; box-shadow:0 0 0 3px #4A3608; cursor:pointer; }
@@ -636,7 +636,7 @@ function wordsHtml(s) {
 const nFlags = s => (s.recorded && activeId !== s.id && savingId !== s.id && s.flags || []).length;
 function flagChip(s) {
   const n = nFlags(s);
-  return n ? `<span class="chip click" style="color:#FFD36B" data-flags="${s.id}" title="The transcript heard these words differently. Click to listen">● ${n} to check</span>` : '';
+  return n ? `<span class="chip click" style="color:#FFD36B" data-flags="${s.id}" title="${escHtml(s.flags.map(f => f.why ? `QA: ${f.why}` : 'The transcript heard these words differently').join(' · '))}. Click to listen">● ${n} to check</span>` : '';
 }
 
 /* One plain status per card: a coloured strip plus a short reason. The reason comes
@@ -1218,6 +1218,12 @@ function fixPlay() {                         // Space: play, or stop what is pla
   else if (L && fix.flag) fixRun(L.m0 - 3, L.m1 + 1.5);
   else if (L) fixRun(L.a - 1.2, L.b + 0.8);
 }
+// words he said beside the sentence that are not on the card: which ones R replaces, which stay
+function extraNote(l) {
+  const list = (a, b) => [a && `“${a}” before it`, b && `“${b}” after it`].filter(Boolean).join(' and ');
+  const gone = list(l.extra_before, l.extra_after), kept = list(l.left_before, l.left_after);
+  return (gone ? ` · also replaces ${gone}, not on the card` : '') + (kept ? ` · leaves ${kept}, not on the card` : '');
+}
 function fixNote(text) { fix.mode = 'pick'; fix.note = text; showFix(); }
 function showFix() {
   const f = fix, F = f.flag, m = f.mode, bar = $('cutBar'), s = segs.find(x => x.id === f.id);
@@ -1232,8 +1238,8 @@ function showFix() {
     : m === 'rec' ? 'Recording the sentence' : m === 'saving' ? 'Putting it in place…'
     : m === 'done' ? 'Sentence replaced. Everything after it is unchanged.'
     : (f.note ? f.note + ' ' : '')
-      + (F ? `Worth a listen: “${F.text}” · the transcript ${F.heard ? `heard “${F.heard}”` : 'did not hear it'}` : 'Sentence')
-      + (f.loc ? ` · at ${fmtT(F ? f.loc.m0 : f.loc.t0)}` : ` · ${why}`);
+      + (F ? F.why ? `QA marked “${F.text}”: ${F.why}` : `Worth a listen: “${F.text}” · the transcript ${F.heard ? `heard “${F.heard}”` : 'did not hear it'}` : 'Sentence')
+      + (f.loc ? ` · at ${fmtT(F ? f.loc.m0 : f.loc.t0)}${extraNote(f.loc)}` : ` · ${why}`);
   const b = (id, cls, label, key) => `<button id="${id}" class="${cls}">${label}${key ? ` <kbd>${key}</kbd>` : ''}</button>`;
   $('cutKeys').innerHTML = m === 'preroll' ? '<kbd>Esc</kbd> cancel'
     : m === 'rec' ? '<kbd>R</kbd> or <kbd>Space</kbd> stop · <kbd>F</kbd> start the sentence again · <kbd>Esc</kbd> cancel, keep the old one'

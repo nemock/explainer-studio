@@ -40,7 +40,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from .media import scriptguard
-from . import audiofeedback, boothinfo, flub, wordcheck
+from . import audiofeedback, boothinfo, flub, qamarks, wordcheck
 
 ASSETS = Path(__file__).parent / "assets"
 WPM = 150                    # matches the client + script-playbook read-rate math
@@ -591,7 +591,8 @@ def run(proj, open_browser=True):
     # ---------------- re-record markers + operator approval (2026-11-25) ----------------
     # Operator: when the booth is reopened for a re-record, mark each card that needs it,
     # and let him approve a take a transcript misheard. Three sources mark a card, each
-    # only while the take on disk is the one it was about:
+    # only while the take on disk is the one it was about, and so does a QA mark on exact
+    # words (qamarks.py, 2027-01-02), which then speaks for the request:
     #   request  work/rerecord_request.json, written by the recording watcher when it
     #            reopens the booth for a publish block; a take saved after it clears it
     #   stale    the take's text stamp no longer matches the card (scriptguard)
@@ -604,13 +605,15 @@ def run(proj, open_browser=True):
         except (OSError, ValueError, TypeError, AttributeError):
             return 0.0, {}
 
-    def needs(sid, req=None):
-        from .media.adlib import classify
+    def needs(sid, req=None, marks=None):
+        from .media.adlib import classify, take_sig
         if not recorded(sid):
             return []
         at, cards = req if req is not None else _request()
-        out = []
-        if sid in cards and wav(sid).stat().st_mtime <= at:
+        marks, sig = qamarks.load(work_dir) if marks is None else marks, take_sig(wav(sid))
+        out = [m["why"] for m in qamarks.open_marks(marks, sid, sig)]
+        if (not out and sid in cards and wav(sid).stat().st_mtime <= at
+                and not qamarks.cleared_since(marks, sid, sig, at)):
             out.append(cards[sid] or "flagged after the last render")
         c = card(sid) or {}
         meta = scriptguard.read_meta(vdir, cur["stem"][sid])
@@ -870,16 +873,32 @@ def run(proj, open_browser=True):
         loc = flub.locate(wav(sid), (card(sid) or {}).get("text", ""), words, w0, w1, mark)
         return {"status": "ok", **loc} if loc else {"status": "notfound"}
 
-    def questioned(sid, checks, approvals=None):
+    def questioned(sid, checks, approvals=None, marks=()):
         """The card's yellow words: what the transcript of this take heard differently, minus
-        what the operator cleared. An approved take has none: that ruling outranks a transcript.
+        what the operator cleared, plus the words a QA run marked (these need no transcript).
+        An approved take has none: that ruling outranks both.
         A take waiting to be transcribed again (for its word times) keeps the words it has."""
         from .media.adlib import is_approved, take_sig
         sig, asr = heard.get(cur["stem"][sid]) or (None, "")
-        if not recorded(sid) or not sig or take_sig(wav(sid)) != sig or is_approved(work_dir, wav(sid), approvals):
+        if not recorded(sid) or is_approved(work_dir, wav(sid), approvals):
             return []
-        return wordcheck.open_words((card(sid) or {}).get("text", ""), asr,
-                                    wordcheck.cleared(checks, cur["stem"][sid], sig))
+        now, text = take_sig(wav(sid)), (card(sid) or {}).get("text", "")
+        out = (wordcheck.open_words(text, asr, wordcheck.cleared(checks, cur["stem"][sid], sig))
+               if sig and now == sig else [])
+        return qamarks.merge(out, qamarks.open_marks(marks, sid, now), text)
+
+    def reread_from(sid, sig, cut):
+        """The first card word a flub pickup at `cut` reads again, or None without word times."""
+        ws = words_state.get(cur["stem"][sid])
+        if not ws or ws["sig"] != sig:
+            return None
+        text = (card(sid) or {}).get("text", "")
+        try:
+            char = flub.transcript_chars(text, ws["words"], [{"t": cut}])[0]["char"]
+        except Exception as e:                       # a bad match must not cost the pickup
+            print(f"FLUB: word match failed for card {sid + 1}: {e!r}", flush=True)
+            return None
+        return len(re.findall(r"\S+", text[:char]))
 
     def cut_points(sid):
         """/pauses: the cut points of this card's take. Once whisper's word times for this
@@ -1028,6 +1047,7 @@ def run(proj, open_browser=True):
                 segs = refresh()   # HOT RELOAD: always reflect what's on disk right now
                 from .media.adlib import is_approved, load_approvals
                 req, apv, checks = _request(), load_approvals(work_dir), wordcheck.load(work_dir)
+                marks = qamarks.load(work_dir)
                 out = []
                 for s in segs:
                     st = cur["stem"][s["id"]]
@@ -1035,8 +1055,8 @@ def run(proj, open_browser=True):
                                 "edited": s["id"] in edited,
                                 "qc": qc_cache.get(st, (None, None))[1] if recorded(s["id"]) else None,
                                 "drift": drift_state.get(st),
-                                "needs": needs(s["id"], req),
-                                "flags": questioned(s["id"], checks, apv),
+                                "needs": needs(s["id"], req, marks),
+                                "flags": questioned(s["id"], checks, apv, marks),
                                 "approved": recorded(s["id"]) and is_approved(work_dir, wav(s["id"]), apv)})
                 self._send(200, json.dumps(out))
             elif p.path == "/mic":
@@ -1104,12 +1124,14 @@ def run(proj, open_browser=True):
                     raise RuntimeError("ffmpeg could not read the pickup")
                 from .media.adlib import take_sig
                 old = take_sig(wav(sid))
+                again = (int(self._q("w0")), int(self._q("w1"))) if fix else (reread_from(sid, old, q("cut")), None)
                 made, prev = save_pickup(sid, tmp, lambda base, pickup, out: (
                     flub.splice(base, pickup, q("cut"), q("end"), q("lead"), q("tail"), out) if fix
                     else flub.join(base, pickup, q("cut"), q("len"), out)))
                 if fix:
                     wordcheck.carry(work_dir, cur["stem"][sid], old, take_sig(wav(sid)),
-                                    int(self._q("w0")), int(self._q("w1")))
+                                    *again)
+                qamarks.carry(work_dir, sid, old, take_sig(wav(sid)), (card(sid) or {}).get("text", ""), *again)
             except Exception as e:
                 err = str(e)[:200]
                 print(f"FLUB: card {sid + 1} pickup not joined: {e!r}", flush=True)
@@ -1188,6 +1210,8 @@ def run(proj, open_browser=True):
                     sid = int(b["seg"])
                     wordcheck.clear(work_dir, cur["stem"][sid], take_sig(wav(sid)),
                                     int(b["w0"]), int(b["w1"]), str(b["text"]))
+                    qamarks.clear(work_dir, sid, take_sig(wav(sid)), (card(sid) or {}).get("text", ""),
+                                  int(b["w0"]), int(b["w1"]))
                     self._send(200, json.dumps({"ok": True}))
                 except Exception:
                     self._send(400, json.dumps({"ok": False}))
