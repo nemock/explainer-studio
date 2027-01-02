@@ -60,6 +60,21 @@ def question_checks():
     assert wordcheck.questions("", "x") == [] == wordcheck.questions("x", "")
 
 
+def extra_checks():
+    """An extra word beside a sentence goes into its cut, and only its own (the rule itself is
+    test_booth_sentence_extra's)."""
+    ws = "Here is the first line. Even been less frustrated lately. And this one closes the card.".split()
+    words, t = [], 0.5
+    for w in ws:
+        words.append([w, round(t, 2), round(t + 0.3, 2)])
+        t += 0.3 + (0.6 if w.endswith(".") else 0)
+    with tempfile.TemporaryDirectory() as td:
+        sf.write(f"{td}/a.wav", audio(("r", .5), ("w", 1.5), ("p", .6), ("w", 1.5), ("p", .6), ("w", 1.8), ("r", .5)), SR)
+        one, two = (flub.locate(f"{td}/a.wav", TEXT, words, *w) for w in ((0, 4), (5, 8)))
+    assert two["extra_before"] == "even" and abs(two["t0"] - 2.6) < 0.01 and two["a"] < 2.6, two
+    assert "extra_after" not in one and one["left_after"] == "even" and one["b"] <= 2.6, one
+
+
 def page_waits(b, flags, end_render):
     """The page on a card whose sentence cannot be placed until a render ends."""
     from playwright.sync_api import sync_playwright
@@ -101,6 +116,7 @@ def page_waits(b, flags, end_render):
 
 def main():
     question_checks()
+    extra_checks()
     with tempfile.TemporaryDirectory() as td:
         pdir = Path(td) / "2026-12-30_sentence_test"
         vdir = pdir / "voiceover"

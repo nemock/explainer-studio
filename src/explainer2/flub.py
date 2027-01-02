@@ -164,11 +164,11 @@ def join(base, pickup, cut, pause, out):
 # The audiobook booth's sentence fix, for a card: the words are found with the same matcher,
 # and the new reading goes in where the old one was. Everything outside a..b is copied.
 
-def _span(text, words, w0, w1):
+def _span(text, words, w0, w1, extras=False):
     """locate_span on a card, plus the case it cannot hold from the left: the card's first
     word misheard ("Beal" heard as "Beale"), so nothing before it matches."""
     card = [{"id": "card", "text": text}]
-    loc = locate_span(card, words, {"card": 0.0}, 0, w0, w1)
+    loc = locate_span(card, words, {"card": 0.0}, 0, w0, w1, extras=extras)
     if loc or w0 > 0:
         return loc
     for k in range(1, 5):
@@ -183,8 +183,10 @@ def locate(path, text, words, w0, w1, mark=None):
     """Where card words w0..w1 are in a take, from whisper's word times, and the cuts to
     replace them: a in the pause before, b in the pause after, and how much of each pause the
     new reading must bring (lead, tail). None when the transcript cannot place them.
-    `mark` = (first, last) questioned word: adds m0..m1, the whole sound of those words."""
-    loc = _span(text, words, w0, w1)
+    `mark` = (first, last) questioned word: adds m0..m1, the whole sound of those words.
+    A word or so he said at the sentence's edge that isn't on the card goes into the cut too
+    (extra_before / extra_after), so it does not stay beside the new reading."""
+    loc = _span(text, words, w0, w1, extras=True)
     if not loc:
         return None
     db = _levels(path)
@@ -208,7 +210,8 @@ def locate(path, text, words, w0, w1, mark=None):
         tail = max(MIN_LEAD, half)
     if b - a < 0.1:
         return None
-    out = {"t0": t0, "t1": t1, "a": round(a, 3), "b": round(b, 3), "lead": round(lead, 3), "tail": round(tail, 3)}
+    out = {"t0": t0, "t1": t1, "a": round(a, 3), "b": round(b, 3), "lead": round(lead, 3), "tail": round(tail, 3),
+           **{k: loc[k] for k in ("extra_before", "extra_after", "left_before", "left_after") if k in loc}}
     if mark:
         m = _span(text, words, *mark) or loc
         m0, m1 = widen(db, m["t0"], m["t1"])

@@ -1218,6 +1218,12 @@ function fixPlay() {                         // Space: play, or stop what is pla
   else if (L && fix.flag) fixRun(L.m0 - 3, L.m1 + 1.5);
   else if (L) fixRun(L.a - 1.2, L.b + 0.8);
 }
+// words he said beside the sentence that are not on the card: which ones R replaces, which stay
+function extraNote(l) {
+  const list = (a, b) => [a && `“${a}” before it`, b && `“${b}” after it`].filter(Boolean).join(' and ');
+  const gone = list(l.extra_before, l.extra_after), kept = list(l.left_before, l.left_after);
+  return (gone ? ` · also replaces ${gone}, not on the card` : '') + (kept ? ` · leaves ${kept}, not on the card` : '');
+}
 function fixNote(text) { fix.mode = 'pick'; fix.note = text; showFix(); }
 function showFix() {
   const f = fix, F = f.flag, m = f.mode, bar = $('cutBar'), s = segs.find(x => x.id === f.id);
@@ -1233,7 +1239,7 @@ function showFix() {
     : m === 'done' ? 'Sentence replaced. Everything after it is unchanged.'
     : (f.note ? f.note + ' ' : '')
       + (F ? F.why ? `QA marked “${F.text}”: ${F.why}` : `Worth a listen: “${F.text}” · the transcript ${F.heard ? `heard “${F.heard}”` : 'did not hear it'}` : 'Sentence')
-      + (f.loc ? ` · at ${fmtT(F ? f.loc.m0 : f.loc.t0)}` : ` · ${why}`);
+      + (f.loc ? ` · at ${fmtT(F ? f.loc.m0 : f.loc.t0)}${extraNote(f.loc)}` : ` · ${why}`);
   const b = (id, cls, label, key) => `<button id="${id}" class="${cls}">${label}${key ? ` <kbd>${key}</kbd>` : ''}</button>`;
   $('cutKeys').innerHTML = m === 'preroll' ? '<kbd>Esc</kbd> cancel'
     : m === 'rec' ? '<kbd>R</kbd> or <kbd>Space</kbd> stop · <kbd>F</kbd> start the sentence again · <kbd>Esc</kbd> cancel, keep the old one'

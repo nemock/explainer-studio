@@ -105,7 +105,9 @@ is refused (`media/timelineguard.py`): the changed take no longer matches the ti
 **How the splice works** (`flub.locate`, `flub.splice`): the audiobook booth's matcher
 (`audiobook/align.locate_span`) finds the sentence from whisper's word times, and the cuts go
 in the middle of the pauses on each side (words run together: the quietest moment between
-them). The new reading is trimmed to its voice plus the half-pauses the old one had, with
+them). Up to four words he said at the sentence's edge that are
+not on the card go into the cut when they sit closer to it than to the sentence beside it, and
+the bar names them (2027-01-02, same rule as the audiobook booth). The new reading is trimmed to its voice plus the half-pauses the old one had, with
 8 ms fades; the rest is copied sample for sample. The stop key's thunk is cut off. A reading
 with no voice in it changes nothing. If the card text was edited after the take, the joined
 take keeps the older text stamp, as with a flub: tick Approve take if it now says the card.
