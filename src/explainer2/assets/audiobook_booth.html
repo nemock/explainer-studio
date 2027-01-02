@@ -1372,29 +1372,40 @@ $('doneBtn').onclick = async () => {
   if (mode === 'recording') await stopRec();            // the take is stopped and saved before anything else
   // the whole book is finished when this is the last section not yet done (Dave, 2027-01-01).
   // Marking a section that was already done again, after a sentence fix, does not count.
+  // The fireworks wait for the closing screen now (Dave, 2027-01-02).
   const before = await api('/api/book');
   const last = before.sections.every(s => s.id === sec.id ? !DONE.includes(s.state) : DONE.includes(s.state));
   await api(`/api/state?id=${sec.id}`, { method:'POST', body: JSON.stringify({ state:'recorded' }) });
   await home();
-  if (last) { say('That was the last section. The whole book is recorded. 🎉'); fireworks(); }
+  if (last) say('That was the last section. The whole book is recorded. 🎉 Finish the session for the fireworks.');
 };
-// a few silent fireworks from the bottom of the page; they never take a click or a key
-function fireworks(n = 3) {
+// silent fireworks from the bottom of the page; they never take a click or a key.
+// fireworks(10): ten rockets over about eight seconds (Dave, 2027-01-02: "it's got to go for a
+// little bit longer"). fireworks(0, true): a loop for the closing screen, until the tab closes.
+function fireworks(n = 10, loop = false) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const cv = document.createElement('canvas');
   cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:45';
   document.body.appendChild(cv);
-  setTimeout(() => cv.remove(), 9000);                 // gone for sure, even if the tab was hidden mid-show
-  const g = cv.getContext('2d'), dpr = devicePixelRatio || 1;
-  const W = innerWidth, H = innerHeight;
-  cv.width = W * dpr; cv.height = H * dpr; g.scale(dpr, dpr);
-  const hues = [42, 190, 330, 120, 270], rockets = [], sparks = [];
-  for (let i = 0; i < n; i++) rockets.push({
-    x: W * (0.25 + 0.5 * (n > 1 ? i / (n - 1) : 0.5)) + (Math.random() - 0.5) * 60, y: H + 10,
-    vy: -(H * 0.018 + Math.random() * H * 0.004), wait: i * 28, hue: hues[(Math.random() * hues.length) | 0], top: H * (0.22 + Math.random() * 0.18) });
-  let f = 0;
+  if (!loop) setTimeout(() => cv.remove(), 15000);     // gone for sure, even if the tab was hidden mid-show
+  const g = cv.getContext('2d');
+  let W, H;
+  const size = () => { const dpr = devicePixelRatio || 1; W = innerWidth; H = innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0); };
+  size();
+  if (loop) addEventListener('resize', size);
+  const hues = [42, 190, 330, 120, 270];
+  let rockets = [], sparks = [], f = 0, next = 0;
+  const rocket = (x, wait) => ({ x, y: H + 10, vy: -(H * 0.018 + Math.random() * H * 0.004), wait,
+    hue: hues[(Math.random() * hues.length) | 0], top: H * (0.15 + Math.random() * 0.25) });
+  const lanes = [...Array(n).keys()].sort(() => Math.random() - 0.5);    // spread across the page, in no order
+  for (let i = 0; i < n; i++)
+    rockets.push(rocket(W * (0.12 + 0.76 * (n > 1 ? lanes[i] / (n - 1) : 0.5)) + (Math.random() - 0.5) * 40, i * 30 + ((Math.random() * 14) | 0)));
   (function frame() {
+    if (!cv.isConnected) return;
     f++;
+    // the loop: one rocket every second or so, never more than three in the air
+    if (loop && f >= next && rockets.length < 3) { rockets.push(rocket(W * (0.1 + Math.random() * 0.8), f)); next = f + 40 + ((Math.random() * 50) | 0); }
     g.globalCompositeOperation = 'destination-out'; g.fillStyle = 'rgba(0,0,0,.22)'; g.fillRect(0, 0, W, H);
     g.globalCompositeOperation = 'lighter';
     for (const r of rockets) {
@@ -1410,15 +1421,29 @@ function fireworks(n = 3) {
       }
     }
     for (const s of sparks) {
-      if (s.age++ > s.life) continue;
-      s.vx *= 0.97; s.vy = s.vy * 0.97 + 0.06; s.x += s.vx; s.y += s.vy;
+      s.age++; s.vx *= 0.97; s.vy = s.vy * 0.97 + 0.06; s.x += s.vx; s.y += s.vy;
       g.fillStyle = `hsla(${s.hue} 100% 65% / ${1 - s.age / s.life})`; g.beginPath(); g.arc(s.x, s.y, 1.8, 0, 7); g.fill();
     }
-    const busy = rockets.some(r => !r.done) || sparks.some(s => s.age <= s.life);
-    if (busy && f < 600) requestAnimationFrame(frame); else cv.remove();
+    rockets = rockets.filter(r => !r.done); sparks = sparks.filter(s => s.age < s.life);   // a loop must not pile up
+    // a hidden tab gets no frames, so the loop rests until it is looked at again
+    if (loop || ((rockets.length || sparks.length) && f < 900)) requestAnimationFrame(frame); else cv.remove();
   })();
 }
-$('finishSession').onclick = async () => { await api('/api/done', { method:'POST' }); document.body.innerHTML = '<main><h2>Booth closed. Everything is saved.</h2></main>'; };
+// the closing screen. After the whole book, fireworks loop behind the message until the tab
+// is closed (Dave, 2027-01-02). The booth has stopped by then, so the page needs nothing from it.
+function closedScreen(finished, preview) {
+  document.body.innerHTML = `<main style="position:relative;z-index:46;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;text-shadow:0 2px 12px #000,0 0 4px #000">
+    <h2 style="margin:0">Booth closed. Everything is saved.</h2>
+    ${finished ? '<p style="margin:0;font-size:20px">The whole book is recorded. 🎉</p>' : ''}
+    ${preview ? '<p style="margin:0;opacity:.7;font-size:14px">A preview: the booth is still running. Reload to go back to it.</p>' : ''}</main>`;
+  if (finished) fireworks(0, true);
+}
+$('finishSession').onclick = async () => {
+  let finished = false;
+  try { finished = (await api('/api/book')).sections.every(s => DONE.includes(s.state)); } catch (e) { /* closes anyway */ }
+  await api('/api/done', { method:'POST' });
+  closedScreen(finished, false);
+};
 
 function showRt(v) { $('rtOut').className = 'rtline ' + v.level; $('rtOut').textContent = `${v.note} · ${v.at}`; }
 $('rtBtn').onclick = async () => {
@@ -1437,10 +1462,13 @@ window.addEventListener('beforeunload', e => { if (mode === 'recording') { e.pre
   try { await mic(); } catch (e) { say('Microphone: ' + e.message); }
   setMode('idle'); requestAnimationFrame(drawMeter);
   await home();
-  if (location.hash === '#fireworks') fireworks();   // a preview: open the booth with #fireworks on the address
+  preview();
 })();
-// typing #fireworks onto an open booth changes only the hash, which reloads nothing
-window.addEventListener('hashchange', () => { if (location.hash === '#fireworks') fireworks(); });
+// previews: #fireworks plays the show over the booth; #closed shows the closing screen with its
+// looping fireworks, without closing the booth. Typing either onto an open booth changes only
+// the hash, which reloads nothing, so listen for that too.
+function preview() { if (location.hash === '#fireworks') fireworks(); else if (location.hash === '#closed') closedScreen(true, true); }
+window.addEventListener('hashchange', preview);
 </script>
 </body>
 </html>
